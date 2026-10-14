@@ -1,0 +1,12 @@
+services:
+  homeorch:
+    build: .
+    container_name: homeorch
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/data:/app/backend/data
+      - ~/.ssh:/root/.ssh:ro
+    environment:
+      - TZ=Etc/UTC
