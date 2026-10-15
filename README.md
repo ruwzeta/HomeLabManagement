@@ -1,106 +1,120 @@
-# HomeOrch: Multi-Node Homelab Planner & Orchestrator
+# HomeOrch: Homelab Container, LLM & GPU Job Orchestrator
 
-**HomeOrch** is a modern, high-performance web application designed to **plan, optimize, deploy, and manage multi-node homelab setups** across heterogeneous operating systems (**Ubuntu**, **Pop!_OS**, and **Windows WSL2**).
+**HomeOrch** plans, deploys and manages the containers and services across every machine on your home network — Ubuntu / Debian / Pop!_OS servers, GPU workstations and Windows WSL2 — including **local LLMs** (Ollama, vLLM, Open WebUI) and **AI/ML training jobs**.
 
----
-
-## 🚀 Key Features
-
-- **🌐 Fleet Topology Visualizer**: Real-time interactive dashboard tracking hardware specifications, RAM/CPU allocation budgets, GPU models, and cross-node network links across all 4 devices.
-- **🧠 Intelligent Placement Engine**:
-  - **GPU Affinity**: Matches GPU transcoding workloads (Jellyfin with Intel QuickSync / NVENC) and AI workloads (LightRAG with NVIDIA CUDA) to hardware-equipped nodes.
-  - **Port Collision Prevention**: Verifies that no two containers bind to the same host port on the same physical/virtual node.
-  - **Resource Quotas**: Balances memory and CPU allocations so no node is oversubscribed.
-  - **Cross-Node Service Linking**: Automatically configures environment variables so distributed services (e.g., Jellyseerr on Node 1 connecting to Jellyfin on Node 3 and Sonarr on Node 2) know each other's target IP and exposed ports.
-- **📦 Pre-Seeded Production Catalog**:
-  - **Media Stack**: Jellyfin, Jellyseerr, Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent
-  - **AI & Search**: LightRAG (Graph RAG with Ollama/PostgreSQL connection), SearXNG (private metasearch)
-  - **Databases & Privacy**: PostgreSQL 16 (with `pgvector`), Vaultwarden, AdGuard Home
-  - **Management**: Portainer CE Server on Node 1, Portainer Agents on Nodes 2, 3, and 4
-- **⚡ SSH & Docker Orchestration**:
-  - Test remote SSH connectivity, inspect Docker daemon versions, and check running containers.
-  - One-click deployment: transfers generated `docker-compose.yml` and `.env` via SFTP and runs `docker compose pull && docker compose up -d` with a **live streaming terminal**.
-  - **Export All (.zip)**: Download tailored compose stacks for offline or GitOps management.
+It is agentless: nodes are reached over **SSH**, and the machine running HomeOrch is managed through its **local Docker socket**. Nothing needs to be installed on your hosts besides Docker and an SSH server.
 
 ---
 
-## 🖥️ Pre-Seeded 4-Node Fleet Architecture
+## 🚀 Features
 
-HomeOrch comes pre-configured with the 4 devices requested:
+- **🖥️ Real fleet inventory** — add nodes, test connectivity, and **auto-discover hardware** (CPU cores, RAM, disk, NVIDIA / Intel / AMD GPUs, VRAM via `nvidia-smi`, `lspci`, `/dev/dri`).
+- **📦 Live container management** — every container on every node (not only ones HomeOrch deployed): start / stop / restart / remove, CPU & memory stats, tail or **follow logs live**.
+- **📈 Host & GPU metrics** — load, memory, disk, and per-GPU utilisation / VRAM / temperature / power.
+- **🧠 Placement planner** — scores nodes on GPU vendor & VRAM fit, RAM headroom, port collisions, dependency co-location, shared media volumes and always-on suitability; validates the whole plan (port conflicts, overcommit, missing dependencies, GPU requirements).
+- **🔗 Automatic service linking** — templates reference each other (`{{service:ollama:url}}`, `{{service:postgresql:host}}`); services on the same node talk over the compose network, cross-node links use node IP + host port.
+- **🔐 Generated secrets** — `{{secret:postgres_password}}` creates a random value once, writes it to the node's `.env` (mode 600) and keeps it out of the compose YAML.
+- **🤖 AI Lab**
+  - **Local LLMs**: list models on deployed Ollama / OpenAI-compatible servers, **pull models with live progress**, delete models, see which are loaded.
+  - **Training & batch jobs**: launch one-off GPU containers (`--gpus all`, specific devices, shm size, host IPC), track status/exit codes, follow logs, cancel. Relative volumes live under the node's deploy dir so datasets and checkpoints persist.
+- **📚 Catalog + custom services** — built-ins for media, *arr, local LLMs, ML, databases, privacy and monitoring, plus **your own containers** added from the UI.
+- **⚡ Deployment** — generates `docker-compose.yml` + `.env` per node, deploys with a live terminal, `docker compose down` to stop, deployment history, and a zip export for GitOps / offline use.
+- **🛡️ Security** — optional API token, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
 
-| Node | Operating System | Role & Hardware | Assigned Services |
-| :--- | :--- | :--- | :--- |
-| **Ubuntu Server 01** | Ubuntu Linux | **Media Core & Primary Storage**<br>8 Cores, 32 GB RAM, Intel QuickSync GPU | Jellyfin, Jellyseerr, Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent, **Portainer CE Server** |
-| **Ubuntu Server 02** | Ubuntu Linux | **Database & Core Stack**<br>4 Cores, 16 GB RAM, High-I/O Storage | **PostgreSQL (pgvector)**, Vaultwarden, Portainer Agent |
-| **Pop!_OS Workstation** | Pop!_OS Linux | **AI & GPU Compute**<br>12 Cores, 64 GB RAM, NVIDIA RTX 4070 (CUDA) | **LightRAG** (Graph RAG indexing), Portainer Agent |
-| **Windows WSL2** | Windows WSL2 | **Secondary Dev & Search**<br>8 Cores, 16 GB RAM | **SearXNG** (Metasearch engine), Portainer Agent |
+### Built-in catalog
+
+| Category | Services |
+| :-- | :-- |
+| Local LLMs | **Ollama** (GPU), **Open WebUI**, **vLLM** (OpenAI API, NVIDIA required) |
+| AI apps / RAG | LightRAG (wired to Ollama + PostgreSQL), SearXNG |
+| ML training | **JupyterLab** (PyTorch + CUDA), **MLflow** tracking server |
+| Databases | PostgreSQL 16 + pgvector, **Qdrant** vector DB |
+| Media | Jellyfin (QuickSync / NVENC / VA-API), Jellyseerr, Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent |
+| Privacy / monitoring / management | Vaultwarden, AdGuard Home, Uptime Kuma, Portainer CE + Agent |
 
 ---
 
 ## 🏃 Getting Started
 
-### Prerequisites
-- Python 3.11+
-- Node.js 18+ (for building frontend)
-- Docker & Docker Compose (on your homelab nodes)
-
-### 1. Launching HomeOrch
-
-You can launch the complete application with a single command:
-
-```powershell
-# Using the pre-configured virtual environment
-python start.py
-```
-
-The web dashboard is now live at:
-👉 **[http://localhost:8000](http://localhost:8000)**
-
-### 2. Running in Development Mode
-
-If you wish to make changes to the frontend with instant hot-reloading:
+### Option A — Docker (recommended)
 
 ```bash
-# Terminal 1: Backend
-cd backend
-python run.py
-
-# Terminal 2: Vite React Frontend
-cd frontend
-npm run dev
-```
-Vite will run on `http://localhost:5173` with automatic API proxying to port 8000.
-
-### 3. Running via Docker
-
-HomeOrch can also run inside Docker:
-
-```bash
+cp .env.example .env        # set HOMEORCH_API_TOKEN and HOMEORCH_LOCAL_HOSTNAME
 docker compose up -d --build
 ```
 
+Open **http://<this-machine>:8000**. On first start the machine running HomeOrch is registered as **“This host”** (managed via `/var/run/docker.sock`). Click **Discover hardware** on it, then add your other machines on the **Nodes** tab.
+
+> Mounting the Docker socket gives HomeOrch root-equivalent control of that host. Always set `HOMEORCH_API_TOKEN` and never expose port 8000 to the internet (use a VPN such as WireGuard/Tailscale for remote access).
+
+### Option B — Run directly (Python 3.11+, Node 18+)
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r backend/requirements.txt
+(cd frontend && npm ci && npm run build)
+HOMEORCH_API_TOKEN=change-me python start.py
+```
+
+### Development
+
+```bash
+# Terminal 1: API with auto-reload
+cd backend && python run.py
+# Terminal 2: Vite dev server on http://localhost:5173 (proxies /api to :8000)
+cd frontend && npm run dev
+# Tests
+cd backend && python -m pytest
+```
+
+Set `HOMEORCH_SEED_DEMO=true` on an empty database to explore with the example 4-node fleet (fake IPs).
+
+### Configuration
+
+| Variable | Default | Purpose |
+| :-- | :-- | :-- |
+| `HOMEORCH_API_TOKEN` | *(unset)* | Require `Authorization: Bearer <token>` on the API (the UI asks for it once). |
+| `HOMEORCH_LOCAL_HOSTNAME` | auto-detected | LAN address of the HomeOrch machine for the “This host” node. |
+| `HOMEORCH_LOCAL_DEPLOY_DIR` | `/opt/homelab` | Stack directory for the local node. |
+| `HOMEORCH_REGISTER_LOCAL_NODE` | `true` | Register the local machine as a node on first start. |
+| `HOMEORCH_DATA_DIR` | `backend/data` | SQLite DB, generated secrets, SSH `known_hosts`. |
+| `HOMEORCH_SEED_DEMO` | `false` | Seed the example fleet. |
+| `HOMEORCH_CORS_ORIGINS` | `*` | Comma-separated allowed origins. |
+| `HOMEORCH_COMMAND_TIMEOUT` | `30` | Seconds per remote command. |
+
 ---
 
-## 🔑 Setting Up Remote SSH Access for Nodes
+## 🔑 Preparing your nodes
 
-HomeOrch connects agentlessly over SSH to manage Docker containers:
+Every node needs **Docker Engine + the compose plugin** and an SSH server. The SSH user must be able to run `docker` without sudo:
 
-### Ubuntu & Pop!_OS:
-Ensure OpenSSH server is running:
 ```bash
 sudo apt update && sudo apt install -y openssh-server
 sudo systemctl enable --now ssh
+sudo usermod -aG docker $USER      # log out/in afterwards
+ssh-copy-id homelab@<node-ip>      # from the HomeOrch machine: key auth is recommended
 ```
 
-### Windows WSL2:
-To enable SSH into your WSL2 environment from the local network:
-1. Inside WSL, install and enable OpenSSH:
-   ```bash
-   sudo apt install -y openssh-server
-   sudo service ssh start
-   ```
-2. Set a custom port (e.g. `2222`) in `/etc/ssh/sshd_config` if port 22 is used by Windows OpenSSH.
-3. In HomeOrch, enter your WSL port (`2222`) and credentials.
+### GPU nodes
+
+- **NVIDIA** (LLMs, training): install the driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), then `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`. Verify with `docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi`.
+- **Intel QuickSync / AMD VA-API** (transcoding): `/dev/dri` must exist; HomeOrch maps it into Jellyfin automatically. AMD ROCm compute also maps `/dev/kfd`.
+- Run **Discover hardware** after setup so the planner knows the GPU vendor, count and VRAM.
+
+### Windows WSL2
+
+1. Inside WSL: `sudo apt install -y openssh-server && sudo service ssh start`.
+2. Use a custom port (e.g. `2222`) in `/etc/ssh/sshd_config` if Windows OpenSSH already uses 22, and forward it from Windows (`netsh interface portproxy`) or use WSL mirrored networking.
+3. For GPU workloads, Docker Desktop's WSL2 backend or Docker Engine + NVIDIA Container Toolkit inside WSL both work.
+
+---
+
+## 🧪 Typical workflows
+
+**Run a local LLM stack** — Planner → enable *Ollama* and *Open WebUI* → Auto-Optimize (Ollama lands on your NVIDIA node) → Deploy → AI Lab → pull `qwen2.5:7b`. Open WebUI is automatically pointed at Ollama.
+
+**Fine-tune a model** — AI Lab → Training & Batch Jobs → pick the GPU node, an image such as `pytorch/pytorch:latest`, command `python /workspace/train.py`, volumes `./workspace:/workspace`, `./checkpoints:/checkpoints` → Launch → follow the logs. Track experiments with the *MLflow* service.
+
+**Add your own service** — Catalog → *Add custom service* → image, ports, volumes, env (placeholders allowed) → it shows up in the planner and deploys like the built-ins.
 
 ---
 
@@ -110,38 +124,26 @@ To enable SSH into your WSL2 environment from the local network:
 HomeLabManagement/
 ├── backend/
 │   ├── app/
-│   │   ├── config.py           # Application settings and paths
-│   │   ├── database.py         # Async SQLite persistence (nodes, allocations)
-│   │   ├── models.py           # Pydantic schemas
+│   │   ├── config.py            # Env-driven settings
+│   │   ├── database.py          # SQLite persistence + schema migrations
+│   │   ├── models.py            # Pydantic schemas
+│   │   ├── context.py           # Shared request helpers
 │   │   ├── services/
-│   │   │   ├── catalog.py      # Service definitions (Jellyfin, *arr, LightRAG, etc.)
-│   │   │   ├── planner.py      # Placement optimizer & constraint solver
-│   │   │   ├── compose_gen.py  # Docker compose and .env generator
-│   │   │   └── ssh_runner.py   # SSH client, SFTP file push, live log streamer
-│   │   └── routers/
-│   │       ├── nodes.py        # CRUD nodes & SSH test
-│   │       ├── services.py     # Catalog and allocations
-│   │       ├── planner.py      # Plan validation and auto-optimizer
-│   │       └── deploy.py       # Stack preview, live SSH deploy, zip export
-│   ├── tests/
-│   │   └── test_api.py         # End-to-end integration tests
-│   ├── requirements.txt
-│   └── run.py
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── Navbar.tsx
-│   │   │   ├── TopologyView.tsx    # Interactive fleet map
-│   │   │   ├── PlannerBoard.tsx    # Placement optimizer board
-│   │   │   ├── NodeManager.tsx     # Node inventory & SSH diagnostics
-│   │   │   ├── ServiceCatalog.tsx  # Catalog explorer
-│   │   │   ├── DeployManager.tsx   # Stack generator & live terminal
-│   │   │   └── ConflictAlerts.tsx
-│   │   ├── api.ts
-│   │   └── types.ts
-│   └── vite.config.ts
-├── start.py                    # Root single-command launcher
-├── Dockerfile                  # Containerized image
-├── docker-compose.yml          # Self-hosted stack
-└── README.md
+│   │   │   ├── executor.py      # Local / SSH command execution (TOFU host keys)
+│   │   │   ├── docker_ops.py    # Containers, logs, stats, hardware discovery, metrics
+│   │   │   ├── catalog.py       # Built-in service templates
+│   │   │   ├── planner.py       # Validation + scoring placement engine
+│   │   │   ├── compose_gen.py   # Compose/.env generation, placeholders, GPU passthrough
+│   │   │   ├── deployer.py      # compose up / down streaming
+│   │   │   ├── jobs.py          # Training / batch job containers
+│   │   │   ├── llm.py           # Ollama / OpenAI-compatible model management
+│   │   │   └── streaming.py     # Blocking-stream → async bridge with cancellation
+│   │   └── routers/             # nodes, fleet, services, planner, deploy, jobs, llm
+│   └── tests/                   # API + unit tests (fake executor, no real hosts needed)
+├── frontend/src/components/     # Topology, Planner, Nodes, Containers, AI Lab, Catalog, Deploy
+├── Dockerfile                   # Multi-stage: builds the UI, bundles docker CLI
+├── docker-compose.yml
+└── .env.example
 ```
+
+API docs are served at **/docs** (OpenAPI).

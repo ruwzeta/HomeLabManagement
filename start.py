@@ -19,8 +19,7 @@ BACKEND_DIR = ROOT_DIR / "backend"
 
 def main():
     print("=" * 65)
-    print("  HomeOrch - Multi-Node Homelab Planner & Orchestrator")
-    print("  Target Fleet: Ubuntu Server 01, Ubuntu Server 02, Pop!_OS, Windows WSL")
+    print("  HomeOrch - Homelab Container, LLM & GPU Job Orchestrator")
     print("=" * 65)
     print("🚀 Starting Web Dashboard at: http://localhost:8000")
     print("   Press Ctrl+C to stop.\n")

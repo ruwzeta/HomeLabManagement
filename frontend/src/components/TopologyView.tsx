@@ -40,6 +40,28 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   onNavigateToPlanner,
 }) => {
   const catalogMap = new Map(catalog.map((s) => [s.id, s]));
+  const nodeNames = new Map(nodes.map((n) => [n.id, n.name]));
+  const activeAllocs = new Map(
+    allocations.filter((a) => a.enabled && a.node_id && nodeNames.has(a.node_id)).map((a) => [a.service_id, a])
+  );
+  const serviceLinks = Array.from(activeAllocs.values()).flatMap((a) => {
+    const svc = catalogMap.get(a.service_id);
+    if (!svc) return [];
+    return svc.dependencies.map((dep) => {
+      const target = activeAllocs.get(dep);
+      return {
+        from: svc.id,
+        to: dep,
+        fromName: svc.name,
+        toName: catalogMap.get(dep)?.name || dep,
+        category: svc.category,
+        fromNode: nodeNames.get(a.node_id!) || '',
+        toNode: target ? nodeNames.get(target.node_id!) || '' : '',
+        crossNode: !!target && target.node_id !== a.node_id,
+        missing: !target,
+      };
+    });
+  });
 
   const getServiceIcon = (category: string) => {
     switch (category) {
@@ -48,7 +70,10 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
       case 'arr':
         return <Layers className="w-3.5 h-3.5 text-blue-400" />;
       case 'ai':
+      case 'llm':
         return <Sparkles className="w-3.5 h-3.5 text-violet-400" />;
+      case 'ml':
+        return <Zap className="w-3.5 h-3.5 text-amber-400" />;
       case 'privacy':
         return <Search className="w-3.5 h-3.5 text-emerald-400" />;
       case 'database':
@@ -101,7 +126,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
             </span>
           </h1>
           <p className="text-sm text-gray-400 mt-1">
-            Visual map of your physical servers, workstations, and WSL containers with resource gauges and cross-network routes.
+            Your servers, GPU workstations and WSL hosts with planned resource budgets and cross-node service routes.
           </p>
         </div>
 
@@ -114,53 +139,43 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         </button>
       </div>
 
-      {/* Cross-Node Architecture Flow Visualizer */}
+      {/* Service links derived from the current plan */}
       <div className="p-5 rounded-2xl bg-dark-800/80 border border-dark-700 relative overflow-hidden">
         <div className="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-4 flex items-center justify-between">
-          <span>Active Inter-Node Service Routing & Data Flow</span>
-          <span className="text-cyan-400 font-normal">Auto-linked by HomeOrch</span>
+          <span>Service Dependencies & Cross-Node Routes</span>
+          <span className="text-cyan-400 font-normal normal-case">Auto-linked by HomeOrch at deploy time</span>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="p-3.5 rounded-xl bg-dark-900 border border-dark-700/80">
-            <div className="flex items-center space-x-2 text-sm font-semibold text-cyan-400 mb-1">
-              <Tv className="w-4 h-4" />
-              <span>Media Discovery & Transcode</span>
-            </div>
-            <p className="text-xs text-gray-400">
-              Jellyseerr requests are routed to Radarr/Sonarr, streaming out through Jellyfin with Intel QuickSync / VA-API.
-            </p>
-            <div className="mt-2 text-xs font-mono text-cyan-300/80">
-              Port: 8096, 5055, 7878, 8989
-            </div>
+        {serviceLinks.length === 0 ? (
+          <p className="text-xs text-gray-500">
+            No linked services placed yet. Enable services in the planner (e.g. Ollama + Open WebUI, or LightRAG + PostgreSQL)
+            and HomeOrch wires their addresses together automatically.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {serviceLinks.map((l) => (
+              <div
+                key={`${l.from}-${l.to}`}
+                className={`p-3 rounded-xl bg-dark-900 border text-xs ${
+                  l.missing ? 'border-rose-800/70' : l.crossNode ? 'border-violet-800/60' : 'border-dark-700/80'
+                }`}
+              >
+                <div className="flex items-center space-x-2 font-semibold text-gray-200">
+                  {getServiceIcon(l.category)}
+                  <span>{l.fromName}</span>
+                  <span className="text-gray-500">➔</span>
+                  <span>{l.toName}</span>
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-gray-400">
+                  {l.missing
+                    ? 'dependency not deployed'
+                    : l.crossNode
+                    ? `${l.fromNode} ➔ ${l.toNode} (over LAN)`
+                    : `same node: ${l.fromNode} (compose network)`}
+                </div>
+              </div>
+            ))}
           </div>
-
-          <div className="p-3.5 rounded-xl bg-dark-900 border border-dark-700/80">
-            <div className="flex items-center space-x-2 text-sm font-semibold text-violet-400 mb-1">
-              <Sparkles className="w-4 h-4" />
-              <span>AI Graph RAG Pipeline</span>
-            </div>
-            <p className="text-xs text-gray-400">
-              LightRAG on Pop!_OS harnesses RTX 4070 CUDA and stores embeddings remotely into PostgreSQL (pgvector).
-            </p>
-            <div className="mt-2 text-xs font-mono text-violet-300/80">
-              Host: Pop!_OS ➔ Ubuntu 02:5432
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-dark-900 border border-dark-700/80">
-            <div className="flex items-center space-x-2 text-sm font-semibold text-rose-400 mb-1">
-              <Server className="w-4 h-4" />
-              <span>Centralized Portainer Mesh</span>
-            </div>
-            <p className="text-xs text-gray-400">
-              Portainer CE on Node 1 unifies remote worker nodes via Portainer Agents running on port 9001.
-            </p>
-            <div className="mt-2 text-xs font-mono text-rose-300/80">
-              Ports: 9000 (CE Server) / 9001 (Agents)
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Nodes Grid */}
@@ -185,9 +200,15 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                       {getOsBadge(node.os_type)}
                     </div>
                     <div className="flex items-center space-x-3 text-xs text-gray-400 font-mono">
-                      <span>{node.hostname}:{node.ssh_port}</span>
-                      <span>•</span>
-                      <span>User: {node.ssh_user}</span>
+                      <span>
+                        {node.connection_type === 'local' ? `${node.hostname} (local)` : `${node.hostname}:${node.ssh_port}`}
+                      </span>
+                      {node.connection_type !== 'local' && (
+                        <>
+                          <span>•</span>
+                          <span>User: {node.ssh_user}</span>
+                        </>
+                      )}
                       <span>•</span>
                       <span className="text-gray-300">{node.deploy_dir}</span>
                     </div>

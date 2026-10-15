@@ -10,21 +10,41 @@ export interface VolumeMapping {
   mode: string;
 }
 
+export type GpuVendor = 'none' | 'nvidia' | 'intel' | 'amd';
+
+export type ServiceCategory =
+  | 'media'
+  | 'arr'
+  | 'privacy'
+  | 'ai'
+  | 'llm'
+  | 'ml'
+  | 'database'
+  | 'management'
+  | 'proxy'
+  | 'monitoring'
+  | 'custom';
+
 export interface Node {
   id: string;
   name: string;
   hostname: string;
-  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'debian' | 'other';
+  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'debian' | 'fedora' | 'other';
+  connection_type: 'ssh' | 'local';
   cpu_cores: number;
   ram_gb: number;
   disk_gb: number;
   has_gpu: boolean;
   gpu_info: string;
+  gpu_vendor: GpuVendor;
+  gpu_count: number;
+  gpu_vram_gb: number;
   ssh_user: string;
   ssh_port: number;
   ssh_auth_type: 'password' | 'key';
   ssh_key_path?: string;
-  ssh_password?: string;
+  ssh_password?: string | null;
+  has_ssh_password?: boolean;
   deploy_dir: string;
   is_portainer_server: boolean;
   status: 'online' | 'offline' | 'untested' | 'error';
@@ -37,19 +57,27 @@ export interface Node {
 export interface ServiceTemplate {
   id: string;
   name: string;
-  category: 'media' | 'arr' | 'privacy' | 'ai' | 'database' | 'management' | 'proxy';
+  category: ServiceCategory;
   description: string;
   image: string;
   default_ports: PortMapping[];
   min_ram_mb: number;
   min_cpu_cores: number;
   requires_gpu: boolean;
-  preferred_gpu_type: 'any' | 'nvidia' | 'intel_quicksync' | 'none';
+  preferred_gpu_type: 'any' | 'nvidia' | 'intel_quicksync' | 'amd' | 'none';
+  gpu_count: number;
+  min_vram_mb: number;
   storage_requirements: VolumeMapping[];
   env_variables: Record<string, string>;
+  command?: string[] | null;
+  shm_size?: string | null;
+  ipc?: string | null;
   dependencies: string[];
-  docs_url?: string;
+  docs_url?: string | null;
   default_enabled: boolean;
+  always_on: boolean;
+  api_kind?: 'ollama' | 'openai' | null;
+  builtin: boolean;
 }
 
 export interface ServiceAllocation {
@@ -112,4 +140,122 @@ export interface StackPreview {
   deploy_dir: string;
   compose_yaml: string;
   env_content: string;
+  warnings: string[];
+}
+
+export interface DiscoveredFacts {
+  os_release?: string | null;
+  cpu_cores?: number | null;
+  ram_gb?: number | null;
+  disk_gb?: number | null;
+  gpu_vendor: GpuVendor;
+  gpu_count: number;
+  gpu_info: string;
+  gpu_vram_gb: number;
+  docker_version?: string | null;
+  compose_version?: string | null;
+}
+
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  created: string;
+  compose_project?: string | null;
+  compose_service?: string | null;
+  job_id?: string | null;
+}
+
+export interface ContainerStats {
+  id: string;
+  name: string;
+  cpu_percent?: number | null;
+  mem_usage: string;
+  mem_percent?: number | null;
+  net_io: string;
+  block_io: string;
+  pids?: number | null;
+}
+
+export interface GpuMetrics {
+  index: number;
+  name: string;
+  utilization_percent?: number | null;
+  memory_used_mb?: number | null;
+  memory_total_mb?: number | null;
+  temperature_c?: number | null;
+  power_w?: number | null;
+}
+
+export interface HostMetrics {
+  node_id: string;
+  reachable: boolean;
+  error?: string | null;
+  load_1?: number | null;
+  load_5?: number | null;
+  load_15?: number | null;
+  cpu_cores?: number | null;
+  mem_total_mb?: number | null;
+  mem_used_mb?: number | null;
+  disk_total_gb?: number | null;
+  disk_used_gb?: number | null;
+  uptime_seconds?: number | null;
+  containers_running?: number | null;
+  gpus: GpuMetrics[];
+}
+
+export interface DeploymentLog {
+  id: string;
+  node_id: string;
+  created_at: string;
+  status: string;
+  action: string;
+  log_output: string;
+}
+
+export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+
+export interface JobCreate {
+  name: string;
+  node_id: string;
+  image: string;
+  command: string[];
+  env: Record<string, string>;
+  volumes: VolumeMapping[];
+  gpus?: string | null;
+  shm_size?: string | null;
+  ipc_host: boolean;
+  workdir?: string | null;
+}
+
+export interface Job extends JobCreate {
+  id: string;
+  status: JobStatus;
+  container_name: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  exit_code?: number | null;
+  error?: string | null;
+}
+
+export interface LLMEndpoint {
+  service_id: string;
+  service_name: string;
+  api_kind: 'ollama' | 'openai';
+  node_id: string;
+  node_name: string;
+  base_url: string;
+}
+
+export interface LLMModel {
+  name: string;
+  size_bytes?: number | null;
+  modified_at?: string | null;
+  family?: string | null;
+  parameter_size?: string | null;
+  quantization?: string | null;
 }

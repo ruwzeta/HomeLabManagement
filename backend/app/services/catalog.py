@@ -47,6 +47,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
             "LOG_LEVEL": "info",
             "PORT": "5055",
             "TZ": "Etc/UTC",
+            "JELLYFIN_HOST": "{{service:jellyfin:url}}",
         },
         dependencies=["jellyfin"],
         docs_url="https://docs.jellyseerr.dev/",
@@ -177,31 +178,109 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         default_enabled=True,
     ),
 
-    # --- AI & SEARCH ---
+    # --- LOCAL LLMs ---
+    ServiceTemplate(
+        id="ollama",
+        name="Ollama",
+        category="llm",
+        description="Run open-weight LLMs (Llama, Qwen, Mistral, Gemma...) locally with an OpenAI-compatible API. Models are managed from the AI Lab tab.",
+        image="ollama/ollama:latest",
+        default_ports=[PortMapping(host=11434, container=11434, protocol="tcp")],
+        min_ram_mb=8192,
+        min_cpu_cores=4.0,
+        requires_gpu=False,
+        preferred_gpu_type="nvidia",
+        gpu_count=-1,
+        storage_requirements=[
+            VolumeMapping(host_path="./ollama", container_path="/root/.ollama", mode="rw"),
+        ],
+        env_variables={
+            "OLLAMA_HOST": "0.0.0.0",
+            "OLLAMA_KEEP_ALIVE": "10m",
+        },
+        dependencies=[],
+        docs_url="https://github.com/ollama/ollama/blob/main/docs/docker.md",
+        default_enabled=True,
+        api_kind="ollama",
+    ),
+    ServiceTemplate(
+        id="open-webui",
+        name="Open WebUI",
+        category="llm",
+        description="ChatGPT-style web interface for your local Ollama / OpenAI-compatible models, with RAG and multi-user support.",
+        image="ghcr.io/open-webui/open-webui:main",
+        default_ports=[PortMapping(host=3080, container=8080, protocol="tcp")],
+        min_ram_mb=1024,
+        min_cpu_cores=1.0,
+        storage_requirements=[
+            VolumeMapping(host_path="./open-webui", container_path="/app/backend/data", mode="rw"),
+        ],
+        env_variables={
+            "OLLAMA_BASE_URL": "{{service:ollama:url}}",
+            "WEBUI_SECRET_KEY": "{{secret:open_webui_secret}}",
+        },
+        dependencies=["ollama"],
+        docs_url="https://docs.openwebui.com/",
+        default_enabled=True,
+    ),
+    ServiceTemplate(
+        id="vllm",
+        name="vLLM (OpenAI API)",
+        category="llm",
+        description="High-throughput GPU inference server for Hugging Face models with an OpenAI-compatible API. Edit the --model argument to choose a model.",
+        image="vllm/vllm-openai:latest",
+        default_ports=[PortMapping(host=8001, container=8000, protocol="tcp")],
+        min_ram_mb=16384,
+        min_cpu_cores=4.0,
+        requires_gpu=True,
+        preferred_gpu_type="nvidia",
+        gpu_count=-1,
+        min_vram_mb=16000,
+        storage_requirements=[
+            VolumeMapping(host_path="./huggingface", container_path="/root/.cache/huggingface", mode="rw"),
+        ],
+        env_variables={
+            "HUGGING_FACE_HUB_TOKEN": "",
+        },
+        command=["--model", "Qwen/Qwen2.5-7B-Instruct", "--gpu-memory-utilization", "0.90"],
+        ipc="host",
+        dependencies=[],
+        docs_url="https://docs.vllm.ai/en/latest/deployment/docker.html",
+        default_enabled=False,
+        api_kind="openai",
+    ),
+
+    # --- AI APPS & SEARCH ---
     ServiceTemplate(
         id="lightrag",
         name="LightRAG",
         category="ai",
-        description="Fast and light Graph-based Retrieval-Augmented Generation (RAG) system with dual-level indexing.",
-        image="python:3.11-slim",  # Standalone service with API wrapper or prebuilt LightRAG container
+        description="Fast and light Graph-based Retrieval-Augmented Generation (RAG) server, wired to Ollama for LLM/embeddings and PostgreSQL for storage.",
+        image="ghcr.io/hkuds/lightrag:latest",
         default_ports=[PortMapping(host=9621, container=9621, protocol="tcp")],
-        min_ram_mb=4096,
-        min_cpu_cores=2.0,
-        requires_gpu=False,
-        preferred_gpu_type="nvidia",
+        min_ram_mb=2048,
+        min_cpu_cores=1.0,
         storage_requirements=[
-            VolumeMapping(host_path="./lightrag/data", container_path="/app/data", mode="rw"),
-            VolumeMapping(host_path="./lightrag/index", container_path="/app/index", mode="rw"),
+            VolumeMapping(host_path="./lightrag/rag_storage", container_path="/app/data/rag_storage", mode="rw"),
+            VolumeMapping(host_path="./lightrag/inputs", container_path="/app/data/inputs", mode="rw"),
         ],
         env_variables={
+            "HOST": "0.0.0.0",
+            "PORT": "9621",
             "LLM_BINDING": "ollama",
-            "LLM_BINDING_HOST": "http://host.docker.internal:11434",
-            "LLM_MODEL": "llama3.2:latest",
+            "LLM_BINDING_HOST": "{{service:ollama:url}}",
+            "LLM_MODEL": "qwen2.5:7b",
+            "EMBEDDING_BINDING": "ollama",
+            "EMBEDDING_BINDING_HOST": "{{service:ollama:url}}",
             "EMBEDDING_MODEL": "nomic-embed-text:latest",
-            "STORAGE_DIR": "/app/index",
-            "WORKING_DIR": "/app/data",
+            "EMBEDDING_DIM": "768",
+            "POSTGRES_HOST": "{{service:postgresql:host}}",
+            "POSTGRES_PORT": "{{service:postgresql:port}}",
+            "POSTGRES_USER": "homelab",
+            "POSTGRES_PASSWORD": "{{secret:postgres_password}}",
+            "POSTGRES_DATABASE": "homelab_db",
         },
-        dependencies=["postgresql"],
+        dependencies=["ollama", "postgresql"],
         docs_url="https://github.com/HKUDS/LightRAG",
         default_enabled=True,
     ),
@@ -219,12 +298,58 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
             VolumeMapping(host_path="./searxng", container_path="/etc/searxng", mode="rw"),
         ],
         env_variables={
-            "SEARXNG_BASE_URL": "http://localhost:8088/",
-            "SEARXNG_SECRET": "replace_with_secure_random_key_searxng",
+            "SEARXNG_BASE_URL": "http://{{node:host}}:{{self:port:8080}}/",
+            "SEARXNG_SECRET": "{{secret:searxng_secret}}",
         },
         dependencies=[],
         docs_url="https://docs.searxng.org/",
         default_enabled=True,
+    ),
+
+    # --- ML TRAINING & EXPERIMENTS ---
+    ServiceTemplate(
+        id="jupyterlab",
+        name="JupyterLab (PyTorch + CUDA)",
+        category="ml",
+        description="GPU-enabled JupyterLab with PyTorch for interactive experiments, notebooks and fine-tuning.",
+        image="quay.io/jupyter/pytorch-notebook:cuda12-latest",
+        default_ports=[PortMapping(host=8888, container=8888, protocol="tcp")],
+        min_ram_mb=4096,
+        min_cpu_cores=2.0,
+        preferred_gpu_type="nvidia",
+        gpu_count=-1,
+        storage_requirements=[
+            VolumeMapping(host_path="./jupyter/work", container_path="/home/jovyan/work", mode="rw"),
+        ],
+        env_variables={
+            "JUPYTER_TOKEN": "{{secret:jupyter_token}}",
+        },
+        shm_size="8g",
+        dependencies=[],
+        docs_url="https://jupyter-docker-stacks.readthedocs.io/",
+        default_enabled=False,
+    ),
+    ServiceTemplate(
+        id="mlflow",
+        name="MLflow Tracking Server",
+        category="ml",
+        description="Experiment tracking, model registry and artifact store for your training runs.",
+        image="ghcr.io/mlflow/mlflow:latest",
+        default_ports=[PortMapping(host=5000, container=5000, protocol="tcp")],
+        min_ram_mb=512,
+        min_cpu_cores=0.5,
+        storage_requirements=[
+            VolumeMapping(host_path="./mlflow", container_path="/mlflow", mode="rw"),
+        ],
+        command=[
+            "mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+            "--backend-store-uri", "sqlite:////mlflow/mlflow.db",
+            "--artifacts-destination", "/mlflow/artifacts",
+        ],
+        dependencies=[],
+        docs_url="https://mlflow.org/docs/latest/tracking.html",
+        default_enabled=False,
+        always_on=True,
     ),
 
     # --- DATABASE & CORE ---
@@ -243,12 +368,34 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         ],
         env_variables={
             "POSTGRES_USER": "homelab",
-            "POSTGRES_PASSWORD": "secure_homelab_password_change_me",
+            "POSTGRES_PASSWORD": "{{secret:postgres_password}}",
             "POSTGRES_DB": "homelab_db",
         },
         dependencies=[],
         docs_url="https://www.postgresql.org/docs/",
         default_enabled=True,
+        always_on=True,
+    ),
+    ServiceTemplate(
+        id="qdrant",
+        name="Qdrant Vector DB",
+        category="database",
+        description="High-performance vector database for embeddings, semantic search and RAG pipelines.",
+        image="qdrant/qdrant:latest",
+        default_ports=[
+            PortMapping(host=6333, container=6333, protocol="tcp"),
+            PortMapping(host=6334, container=6334, protocol="tcp"),
+        ],
+        min_ram_mb=1024,
+        min_cpu_cores=1.0,
+        storage_requirements=[
+            VolumeMapping(host_path="./qdrant", container_path="/qdrant/storage", mode="rw"),
+        ],
+        env_variables={},
+        dependencies=[],
+        docs_url="https://qdrant.tech/documentation/",
+        default_enabled=False,
+        always_on=True,
     ),
 
     # --- PRIVACY & DEGOOG ---
@@ -272,6 +419,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         dependencies=[],
         docs_url="https://github.com/dani-garcia/vaultwarden",
         default_enabled=True,
+        always_on=True,
     ),
     ServiceTemplate(
         id="adguardhome",
@@ -295,6 +443,27 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         dependencies=[],
         docs_url="https://adguard.com/en/adguard-home/overview.html",
         default_enabled=False,
+        always_on=True,
+    ),
+
+    # --- MONITORING ---
+    ServiceTemplate(
+        id="uptime-kuma",
+        name="Uptime Kuma",
+        category="monitoring",
+        description="Self-hosted uptime monitoring with status pages and notifications for every service in your homelab.",
+        image="louislam/uptime-kuma:1",
+        default_ports=[PortMapping(host=3001, container=3001, protocol="tcp")],
+        min_ram_mb=256,
+        min_cpu_cores=0.25,
+        storage_requirements=[
+            VolumeMapping(host_path="./uptime-kuma", container_path="/app/data", mode="rw"),
+        ],
+        env_variables={},
+        dependencies=[],
+        docs_url="https://github.com/louislam/uptime-kuma/wiki",
+        default_enabled=False,
+        always_on=True,
     ),
 
     # --- MANAGEMENT (PORTAINER) ---
@@ -341,8 +510,19 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
     ),
 ]
 
-def get_default_catalog() -> List[ServiceTemplate]:
+BUILTIN_IDS = {t.id for t in DEFAULT_CATALOG}
+
+
+def get_builtin_catalog() -> List[ServiceTemplate]:
     return [t.model_copy(deep=True) for t in DEFAULT_CATALOG]
 
-def get_catalog_map() -> Dict[str, ServiceTemplate]:
-    return {s.id: s for s in DEFAULT_CATALOG}
+
+def merge_catalog(custom: List[ServiceTemplate]) -> List[ServiceTemplate]:
+    """Built-in templates followed by user-defined ones (which may not shadow built-ins)."""
+    catalog = get_builtin_catalog()
+    catalog.extend(t for t in custom if t.id not in BUILTIN_IDS)
+    return catalog
+
+
+def catalog_map(catalog: List[ServiceTemplate]) -> Dict[str, ServiceTemplate]:
+    return {s.id: s for s in catalog}

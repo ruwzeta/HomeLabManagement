@@ -5,118 +5,179 @@ import type {
   PlanValidation,
   PlanRecommendation,
   SSHTestResult,
-  StackPreview
+  StackPreview,
+  ContainerInfo,
+  ContainerStats,
+  DiscoveredFacts,
+  HostMetrics,
+  DeploymentLog,
+  Job,
+  JobCreate,
+  LLMEndpoint,
+  LLMModel,
 } from './types';
 
 const API_BASE = '/api';
+const TOKEN_KEY = 'homeorch_api_token';
+
+export class AuthRequiredError extends Error {
+  constructor() {
+    super('API token required');
+  }
+}
+
+export function getToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setToken(token: string) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // storage unavailable (private mode); token lasts for this page only
+  }
+}
+
+/** fetch() with the API token attached and errors turned into exceptions. */
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event('homeorch:auth-required'));
+    throw new AuthRequiredError();
+  }
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+    } catch {
+      // non-JSON error body
+    }
+    throw new Error(detail);
+  }
+  return res;
+}
+
+async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(path, init);
+  return res.json();
+}
+
+/** Streams a plain-text response chunk by chunk (deploy logs, `docker logs -f`, model pulls). */
+export async function streamText(
+  path: string,
+  onChunk: (chunk: string) => void,
+  init: RequestInit = {},
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await apiFetch(path, { ...init, signal });
+  if (!res.body) {
+    onChunk(await res.text());
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    onChunk(decoder.decode(value, { stream: true }));
+  }
+}
+
+const enc = encodeURIComponent;
 
 export const api = {
+  async health(): Promise<{ status: string; version: string; auth_required: boolean }> {
+    const res = await fetch(`${API_BASE}/health`);
+    return res.json();
+  },
+
   // Nodes
-  async getNodes(): Promise<Node[]> {
-    const res = await fetch(`${API_BASE}/nodes`);
-    if (!res.ok) throw new Error('Failed to fetch nodes');
-    return res.json();
+  getNodes: () => json<Node[]>('/nodes'),
+  createNode: (node: Partial<Node>) => json<Node>('/nodes', { method: 'POST', body: JSON.stringify(node) }),
+  updateNode: (id: string, node: Partial<Node>) =>
+    json<Node>(`/nodes/${enc(id)}`, { method: 'PUT', body: JSON.stringify(node) }),
+  deleteNode: async (id: string) => {
+    await apiFetch(`/nodes/${enc(id)}`, { method: 'DELETE' });
   },
+  testSSH: (id: string) => json<SSHTestResult>(`/nodes/${enc(id)}/test-ssh`, { method: 'POST' }),
+  discoverNode: (id: string) =>
+    json<{ node: Node; facts: DiscoveredFacts }>(`/nodes/${enc(id)}/discover`, { method: 'POST' }),
+  getNodeMetrics: (id: string) => json<HostMetrics>(`/nodes/${enc(id)}/metrics`),
+  getFleetMetrics: () => json<HostMetrics[]>('/fleet/metrics'),
 
-  async createNode(node: Omit<Node, 'id' | 'status' | 'docker_version' | 'containers_running' | 'last_checked'>): Promise<Node> {
-    const res = await fetch(`${API_BASE}/nodes`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(node),
-    });
-    if (!res.ok) throw new Error('Failed to create node');
-    return res.json();
+  // Containers
+  getContainers: (id: string, all = true) =>
+    json<{ containers: ContainerInfo[]; count: number; running: number }>(`/nodes/${enc(id)}/containers?all=${all}`),
+  containerAction: (nodeId: string, ref: string, action: string) =>
+    json<{ message: string }>(`/nodes/${enc(nodeId)}/containers/${enc(ref)}/${enc(action)}`, { method: 'POST' }),
+  removeContainer: async (nodeId: string, ref: string, force = false) => {
+    await apiFetch(`/nodes/${enc(nodeId)}/containers/${enc(ref)}?force=${force}`, { method: 'DELETE' });
   },
-
-  async updateNode(id: string, node: Partial<Node>): Promise<Node> {
-    const res = await fetch(`${API_BASE}/nodes/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(node),
-    });
-    if (!res.ok) throw new Error('Failed to update node');
-    return res.json();
-  },
-
-  async deleteNode(id: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/nodes/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete node');
-  },
-
-  async testSSH(id: string): Promise<SSHTestResult> {
-    const res = await fetch(`${API_BASE}/nodes/${id}/test-ssh`, { method: 'POST' });
-    if (!res.ok) throw new Error('SSH test failed');
-    return res.json();
-  },
-
-  async getContainers(id: string): Promise<{ containers: any[]; count: number }> {
-    const res = await fetch(`${API_BASE}/nodes/${id}/containers`);
-    if (!res.ok) throw new Error('Failed to query containers');
-    return res.json();
-  },
+  getContainerLogs: async (nodeId: string, ref: string, tail = 300) =>
+    (await apiFetch(`/nodes/${enc(nodeId)}/containers/${enc(ref)}/logs?tail=${tail}`)).text(),
+  followContainerLogsPath: (nodeId: string, ref: string, tail = 300) =>
+    `/nodes/${enc(nodeId)}/containers/${enc(ref)}/logs?tail=${tail}&follow=true`,
+  getContainerStats: (nodeId: string) => json<ContainerStats[]>(`/nodes/${enc(nodeId)}/stats`),
 
   // Services & Allocations
-  async getCatalog(): Promise<ServiceTemplate[]> {
-    const res = await fetch(`${API_BASE}/services`);
-    if (!res.ok) throw new Error('Failed to fetch catalog');
-    return res.json();
+  getCatalog: () => json<ServiceTemplate[]>('/services'),
+  createCustomService: (svc: Partial<ServiceTemplate>) =>
+    json<ServiceTemplate>('/services/custom', { method: 'POST', body: JSON.stringify(svc) }),
+  deleteCustomService: async (id: string) => {
+    await apiFetch(`/services/custom/${enc(id)}`, { method: 'DELETE' });
   },
-
-  async getAllocations(): Promise<ServiceAllocation[]> {
-    const res = await fetch(`${API_BASE}/services/allocations`);
-    if (!res.ok) throw new Error('Failed to fetch allocations');
-    return res.json();
-  },
-
-  async saveAllocation(alloc: ServiceAllocation): Promise<ServiceAllocation> {
-    const res = await fetch(`${API_BASE}/services/allocations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(alloc),
-    });
-    if (!res.ok) throw new Error('Failed to save allocation');
-    return res.json();
-  },
-
-  async saveAllocationsBatch(allocations: ServiceAllocation[]): Promise<void> {
-    const res = await fetch(`${API_BASE}/services/allocations/batch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(allocations),
-    });
-    if (!res.ok) throw new Error('Failed to save batch allocations');
+  getAllocations: () => json<ServiceAllocation[]>('/services/allocations'),
+  saveAllocation: (alloc: ServiceAllocation) =>
+    json<ServiceAllocation>('/services/allocations', { method: 'POST', body: JSON.stringify(alloc) }),
+  saveAllocationsBatch: async (allocations: ServiceAllocation[]) => {
+    await apiFetch('/services/allocations/batch', { method: 'POST', body: JSON.stringify(allocations) });
   },
 
   // Planner
-  async validatePlan(): Promise<PlanValidation> {
-    const res = await fetch(`${API_BASE}/planner/validate`);
-    if (!res.ok) throw new Error('Failed to validate plan');
-    return res.json();
-  },
-
-  async autoOptimize(): Promise<PlanRecommendation[]> {
-    const res = await fetch(`${API_BASE}/planner/auto-optimize`, { method: 'POST' });
-    if (!res.ok) throw new Error('Failed to auto-optimize');
-    return res.json();
-  },
-
-  async applyRecommendations(recommendations: PlanRecommendation[]): Promise<void> {
-    const res = await fetch(`${API_BASE}/planner/apply-recommendations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(recommendations),
-    });
-    if (!res.ok) throw new Error('Failed to apply recommendations');
+  validatePlan: () => json<PlanValidation>('/planner/validate'),
+  autoOptimize: () => json<PlanRecommendation[]>('/planner/auto-optimize', { method: 'POST' }),
+  applyRecommendations: async (recommendations: PlanRecommendation[]) => {
+    await apiFetch('/planner/apply-recommendations', { method: 'POST', body: JSON.stringify(recommendations) });
   },
 
   // Deployment
-  async previewStack(nodeId: string): Promise<StackPreview> {
-    const res = await fetch(`${API_BASE}/deploy/preview/${nodeId}`);
-    if (!res.ok) throw new Error('Failed to preview stack');
-    return res.json();
+  previewStack: (nodeId: string) => json<StackPreview>(`/deploy/preview/${enc(nodeId)}`),
+  deployStreamPath: (nodeId: string, pull = true) => `/deploy/execute/${enc(nodeId)}/stream?pull=${pull}`,
+  stopStreamPath: (nodeId: string) => `/deploy/stop/${enc(nodeId)}/stream`,
+  getDeployHistory: (nodeId?: string) =>
+    json<DeploymentLog[]>(`/deploy/history${nodeId ? `?node_id=${enc(nodeId)}` : ''}`),
+  getExportAllUrl(): string {
+    const token = getToken();
+    return `${API_BASE}/deploy/export-all${token ? `?token=${enc(token)}` : ''}`;
   },
 
-  getExportAllUrl(): string {
-    return `${API_BASE}/deploy/export-all`;
+  // Jobs
+  getJobs: () => json<Job[]>('/jobs'),
+  createJob: (job: JobCreate) => json<Job>('/jobs', { method: 'POST', body: JSON.stringify(job) }),
+  cancelJob: (id: string) => json<Job>(`/jobs/${enc(id)}/cancel`, { method: 'POST' }),
+  deleteJob: async (id: string) => {
+    await apiFetch(`/jobs/${enc(id)}`, { method: 'DELETE' });
+  },
+  getJobLogs: async (id: string, tail = 500) => (await apiFetch(`/jobs/${enc(id)}/logs?tail=${tail}`)).text(),
+  followJobLogsPath: (id: string, tail = 500) => `/jobs/${enc(id)}/logs?tail=${tail}&follow=true`,
+
+  // Local LLMs
+  getLLMEndpoints: () => json<LLMEndpoint[]>('/llm/endpoints'),
+  getLLMModels: (serviceId: string) => json<LLMModel[]>(`/llm/${enc(serviceId)}/models`),
+  getLLMRunning: (serviceId: string) => json<any[]>(`/llm/${enc(serviceId)}/running`),
+  pullModelPath: (serviceId: string) => `/llm/${enc(serviceId)}/models/pull`,
+  deleteLLMModel: async (serviceId: string, name: string) => {
+    await apiFetch(`/llm/${enc(serviceId)}/models/${name.split('/').map(enc).join('/')}`, { method: 'DELETE' });
   },
 };

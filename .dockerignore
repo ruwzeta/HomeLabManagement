@@ -4,3 +4,6 @@
 **/.git
 *.pyc
 *.pyo
+frontend/dist
+backend/data
+.env

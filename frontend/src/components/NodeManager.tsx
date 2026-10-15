@@ -12,9 +12,10 @@ import {
   Box,
   Cpu,
   Zap,
-  Activity
+  Activity,
+  ScanSearch
 } from 'lucide-react';
-import { Node, SSHTestResult } from '../types';
+import { Node, SSHTestResult, DiscoveredFacts } from '../types';
 import { NodeModal } from './NodeModal';
 
 interface NodeManagerProps {
@@ -22,7 +23,8 @@ interface NodeManagerProps {
   onSaveNode: (nodeData: any, existingId?: string) => Promise<void>;
   onDeleteNode: (nodeId: string) => Promise<void>;
   onTestSSH: (nodeId: string) => Promise<SSHTestResult>;
-  onGetContainers: (nodeId: string) => Promise<{ containers: any[]; count: number }>;
+  onDiscover: (nodeId: string) => Promise<{ node: Node; facts: DiscoveredFacts }>;
+  onOpenContainers: (nodeId: string) => void;
 }
 
 export const NodeManager: React.FC<NodeManagerProps> = ({
@@ -30,14 +32,14 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
   onSaveNode,
   onDeleteNode,
   onTestSSH,
-  onGetContainers,
+  onDiscover,
+  onOpenContainers,
 }) => {
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; result: SSHTestResult } | null>(null);
-  const [containersModal, setContainersModal] = useState<{ node: Node; containers: any[] } | null>(null);
-  const [loadingContainers, setLoadingContainers] = useState(false);
+  const [discoveringId, setDiscoveringId] = useState<string | null>(null);
 
   const handleTest = async (node: Node) => {
     setTestingId(node.id);
@@ -50,13 +52,26 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
     }
   };
 
-  const handleInspectContainers = async (node: Node) => {
-    setLoadingContainers(true);
+  const handleDiscover = async (node: Node) => {
+    setDiscoveringId(node.id);
+    setTestResult(null);
     try {
-      const res = await onGetContainers(node.id);
-      setContainersModal({ node, containers: res.containers });
+      const { facts } = await onDiscover(node.id);
+      setTestResult({
+        id: node.id,
+        result: {
+          success: true,
+          message: `Discovered ${facts.cpu_cores ?? '?'} cores, ${facts.ram_gb ?? '?'} GB RAM, ${facts.disk_gb ?? '?'} GB disk, GPU: ${facts.gpu_info}.`,
+          docker_installed: !!facts.docker_version,
+          docker_compose_installed: !!facts.compose_version,
+          docker_version: facts.docker_version || undefined,
+          os_release: facts.os_release || undefined,
+        },
+      });
+    } catch (err: any) {
+      setTestResult({ id: node.id, result: { success: false, message: err.message, docker_installed: false, docker_compose_installed: false } });
     } finally {
-      setLoadingContainers(false);
+      setDiscoveringId(null);
     }
   };
 
@@ -69,7 +84,7 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
             <span>Homelab Node Fleet Management</span>
           </h1>
           <p className="text-xs text-gray-400 mt-1">
-            Manage your physical Linux hosts, Pop!_OS workstation, and Windows WSL instances.
+            Linux servers, GPU workstations and WSL instances reached over SSH — or this host via its local Docker socket.
           </p>
         </div>
 
@@ -125,7 +140,9 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
                     </span>
                   </h3>
                   <div className="text-xs text-gray-400 font-mono mt-0.5">
-                    {node.hostname}:{node.ssh_port} (via {node.ssh_user})
+                    {node.connection_type === 'local'
+                      ? `${node.hostname} (local Docker socket)`
+                      : `${node.hostname}:${node.ssh_port} (via ${node.ssh_user})`}
                   </div>
                 </div>
 
@@ -171,7 +188,9 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
                   <span>GPU Acceleration:</span>
                 </span>
                 <span className={`font-mono ${node.has_gpu ? 'text-amber-300 font-medium' : 'text-gray-500'}`}>
-                  {node.has_gpu ? node.gpu_info : 'None'}
+                  {node.has_gpu
+                    ? `${node.gpu_info}${node.gpu_vram_gb ? ` • ${node.gpu_vram_gb} GB` : ''}`
+                    : 'None'}
                 </span>
               </div>
             </div>
@@ -185,11 +204,21 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
                   className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-dark-700 hover:bg-dark-600 text-xs font-semibold text-gray-200 transition-colors"
                 >
                   <Terminal className={`w-3.5 h-3.5 ${testingId === node.id ? 'animate-spin' : ''}`} />
-                  <span>{testingId === node.id ? 'Testing...' : 'Test SSH'}</span>
+                  <span>{testingId === node.id ? 'Testing...' : 'Test'}</span>
                 </button>
 
                 <button
-                  onClick={() => handleInspectContainers(node)}
+                  onClick={() => handleDiscover(node)}
+                  disabled={discoveringId === node.id}
+                  className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-dark-700 hover:bg-dark-600 text-xs font-semibold text-gray-200 transition-colors disabled:opacity-50"
+                  title="Detect CPU, RAM, disk and GPUs"
+                >
+                  <ScanSearch className={`w-3.5 h-3.5 ${discoveringId === node.id ? 'animate-pulse' : ''}`} />
+                  <span>{discoveringId === node.id ? 'Discovering...' : 'Discover hardware'}</span>
+                </button>
+
+                <button
+                  onClick={() => onOpenContainers(node.id)}
                   className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-dark-700 hover:bg-dark-600 text-xs font-semibold text-gray-200 transition-colors"
                 >
                   <Box className="w-3.5 h-3.5" />
@@ -227,7 +256,9 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
       </div>
 
       {/* Node Modal */}
+      {isModalOpen && (
       <NodeModal
+        key={selectedNode?.id || 'new'}
         isOpen={isModalOpen}
         node={selectedNode}
         onClose={() => setIsModalOpen(false)}
@@ -236,53 +267,8 @@ export const NodeManager: React.FC<NodeManagerProps> = ({
           setIsModalOpen(false);
         }}
       />
-
-      {/* Containers Modal */}
-      {containersModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-dark-800 border border-dark-700 rounded-2xl max-w-2xl w-full p-6 shadow-2xl max-h-[80vh] flex flex-col">
-            <div className="flex items-center justify-between pb-4 border-b border-dark-700">
-              <div>
-                <h3 className="text-lg font-bold text-white">
-                  Live Containers on {containersModal.node.name}
-                </h3>
-                <span className="text-xs text-gray-400 font-mono">
-                  {containersModal.containers.length} containers detected
-                </span>
-              </div>
-              <button
-                onClick={() => setContainersModal(null)}
-                className="text-gray-400 hover:text-white text-sm px-3 py-1 rounded-lg bg-dark-700"
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="mt-4 flex-1 overflow-y-auto space-y-2">
-              {containersModal.containers.length === 0 ? (
-                <div className="p-8 text-center text-xs text-gray-500">
-                  No Docker containers running or node unreachable.
-                </div>
-              ) : (
-                containersModal.containers.map((c, i) => (
-                  <div
-                    key={i}
-                    className="p-3 rounded-lg bg-dark-900 border border-dark-700 text-xs font-mono flex items-center justify-between"
-                  >
-                    <div>
-                      <div className="font-semibold text-cyan-400">{c.Names || c.ID}</div>
-                      <div className="text-[11px] text-gray-400">{c.Image}</div>
-                    </div>
-                    <span className="text-emerald-400 text-[10px] bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800">
-                      {c.Status || 'Up'}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
       )}
+
     </div>
   );
 };

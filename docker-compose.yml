@@ -6,6 +6,21 @@ services:
     ports:
       - "8000:8000"
     volumes:
+      # Database, generated secrets and SSH known_hosts.
       - ./backend/data:/app/backend/data
+      # Lets HomeOrch manage containers on this machine (the "This host" node).
+      # NOTE: access to the Docker socket is root-equivalent on the host -
+      # set HOMEORCH_API_TOKEN and keep HomeOrch off the public internet.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Stacks for this host are written here. It must be mounted at the SAME
+      # path inside the container so relative volume paths resolve on the host.
+      - ${HOMEORCH_LOCAL_DEPLOY_DIR:-/opt/homelab}:${HOMEORCH_LOCAL_DEPLOY_DIR:-/opt/homelab}
+      # SSH keys used to reach your other nodes (read-only).
+      - ${HOME}/.ssh:/root/.ssh:ro
     environment:
-      - TZ=Etc/UTC
+      - TZ=${TZ:-Etc/UTC}
+      - HOMEORCH_API_TOKEN=${HOMEORCH_API_TOKEN:-}
+      # LAN IP of this machine, used by other nodes / the browser to reach
+      # services deployed here (inside a container it cannot be auto-detected).
+      - HOMEORCH_LOCAL_HOSTNAME=${HOMEORCH_LOCAL_HOSTNAME:-}
+      - HOMEORCH_LOCAL_DEPLOY_DIR=${HOMEORCH_LOCAL_DEPLOY_DIR:-/opt/homelab}

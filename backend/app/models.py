@@ -1,25 +1,44 @@
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
+OsType = Literal["ubuntu", "pop_os", "windows_wsl", "debian", "fedora", "other"]
+GpuVendor = Literal["none", "nvidia", "intel", "amd"]
+ServiceCategory = Literal[
+    "media", "arr", "privacy", "ai", "llm", "ml", "database",
+    "management", "proxy", "monitoring", "custom",
+]
+
+
 class PortMapping(BaseModel):
     host: int
     container: int
     protocol: str = "tcp"
+
 
 class VolumeMapping(BaseModel):
     host_path: str
     container_path: str
     mode: str = "rw"
 
+
+# ---------------------------------------------------------------------------
+# Nodes
+# ---------------------------------------------------------------------------
+
 class NodeBase(BaseModel):
     name: str
     hostname: str
-    os_type: Literal["ubuntu", "pop_os", "windows_wsl", "debian", "other"] = "ubuntu"
+    os_type: OsType = "ubuntu"
+    # "local" runs docker commands on the machine hosting HomeOrch (no SSH).
+    connection_type: Literal["ssh", "local"] = "ssh"
     cpu_cores: int = 4
     ram_gb: float = 16.0
     disk_gb: float = 500.0
     has_gpu: bool = False
     gpu_info: str = "None"
+    gpu_vendor: GpuVendor = "none"
+    gpu_count: int = 0
+    gpu_vram_gb: float = 0.0
     ssh_user: str = "root"
     ssh_port: int = 22
     ssh_auth_type: Literal["password", "key"] = "key"
@@ -29,8 +48,10 @@ class NodeBase(BaseModel):
     is_portainer_server: bool = False
     notes: Optional[str] = ""
 
+
 class NodeCreate(NodeBase):
     pass
+
 
 class Node(NodeBase):
     id: str
@@ -39,22 +60,53 @@ class Node(NodeBase):
     containers_running: int = 0
     last_checked: Optional[str] = None
 
+
+class NodePublic(Node):
+    """Node as returned by the API: the SSH password is never sent back."""
+    has_ssh_password: bool = False
+
+    @classmethod
+    def from_node(cls, node: Node) -> "NodePublic":
+        data = node.model_dump()
+        data["has_ssh_password"] = bool(node.ssh_password)
+        data["ssh_password"] = None
+        return cls(**data)
+
+
+# ---------------------------------------------------------------------------
+# Service catalog & allocations
+# ---------------------------------------------------------------------------
+
 class ServiceTemplate(BaseModel):
-    id: str
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
     name: str
-    category: Literal["media", "arr", "privacy", "ai", "database", "management", "proxy"]
-    description: str
+    category: ServiceCategory
+    description: str = ""
     image: str
     default_ports: list[PortMapping] = []
     min_ram_mb: int = 512
     min_cpu_cores: float = 0.5
     requires_gpu: bool = False
-    preferred_gpu_type: Literal["any", "nvidia", "intel_quicksync", "none"] = "none"
+    preferred_gpu_type: Literal["any", "nvidia", "intel_quicksync", "amd", "none"] = "none"
+    # GPUs to reserve when the service runs on a GPU node (-1 = all).
+    gpu_count: int = 1
+    min_vram_mb: int = 0
     storage_requirements: list[VolumeMapping] = []
+    # Values may reference other services, e.g. "{{service:ollama:url}}",
+    # or generated secrets, e.g. "{{secret:postgres_password}}".
     env_variables: dict[str, str] = {}
+    command: Optional[list[str]] = None
+    shm_size: Optional[str] = None
+    ipc: Optional[str] = None
     dependencies: list[str] = []
     docs_url: Optional[str] = None
     default_enabled: bool = True
+    # Services that should live on an always-on host (not a desktop / WSL box).
+    always_on: bool = False
+    # Marks services exposing an LLM API the "AI Lab" can manage.
+    api_kind: Optional[Literal["ollama", "openai"]] = None
+    builtin: bool = True
+
 
 class ServiceAllocation(BaseModel):
     service_id: str
@@ -64,11 +116,17 @@ class ServiceAllocation(BaseModel):
     env_overrides: dict[str, str] = {}
     volume_overrides: dict[str, str] = {}  # container_path -> host_path
 
+
+# ---------------------------------------------------------------------------
+# Planner
+# ---------------------------------------------------------------------------
+
 class PlanRecommendation(BaseModel):
     service_id: str
     recommended_node_id: str
     reason: str
     confidence: float
+
 
 class NodeResourceUsage(BaseModel):
     node_id: str
@@ -81,6 +139,7 @@ class NodeResourceUsage(BaseModel):
     services_count: int
     service_names: list[str]
 
+
 class PlanValidation(BaseModel):
     is_valid: bool
     errors: list[str]
@@ -88,10 +147,16 @@ class PlanValidation(BaseModel):
     node_usage: dict[str, NodeResourceUsage]
     port_conflicts: list[dict]
 
+
+# ---------------------------------------------------------------------------
+# Deployment / runtime
+# ---------------------------------------------------------------------------
+
 class DeployRequest(BaseModel):
     node_id: str
     restart: bool = False
     pull_latest: bool = True
+
 
 class SSHTestResult(BaseModel):
     success: bool
@@ -101,3 +166,134 @@ class SSHTestResult(BaseModel):
     docker_version: Optional[str] = None
     os_release: Optional[str] = None
     system_load: Optional[str] = None
+
+
+class DiscoveredFacts(BaseModel):
+    os_release: Optional[str] = None
+    cpu_cores: Optional[int] = None
+    ram_gb: Optional[float] = None
+    disk_gb: Optional[float] = None
+    gpu_vendor: GpuVendor = "none"
+    gpu_count: int = 0
+    gpu_info: str = "None"
+    gpu_vram_gb: float = 0.0
+    docker_version: Optional[str] = None
+    compose_version: Optional[str] = None
+
+
+class ContainerInfo(BaseModel):
+    id: str
+    name: str
+    image: str
+    state: str
+    status: str
+    ports: str = ""
+    created: str = ""
+    compose_project: Optional[str] = None
+    compose_service: Optional[str] = None
+    job_id: Optional[str] = None
+
+
+class ContainerStats(BaseModel):
+    id: str
+    name: str
+    cpu_percent: Optional[float] = None
+    mem_usage: str = ""
+    mem_percent: Optional[float] = None
+    net_io: str = ""
+    block_io: str = ""
+    pids: Optional[int] = None
+
+
+class GpuMetrics(BaseModel):
+    index: int
+    name: str
+    utilization_percent: Optional[float] = None
+    memory_used_mb: Optional[float] = None
+    memory_total_mb: Optional[float] = None
+    temperature_c: Optional[float] = None
+    power_w: Optional[float] = None
+
+
+class HostMetrics(BaseModel):
+    node_id: str
+    reachable: bool
+    error: Optional[str] = None
+    load_1: Optional[float] = None
+    load_5: Optional[float] = None
+    load_15: Optional[float] = None
+    cpu_cores: Optional[int] = None
+    mem_total_mb: Optional[float] = None
+    mem_used_mb: Optional[float] = None
+    disk_total_gb: Optional[float] = None
+    disk_used_gb: Optional[float] = None
+    uptime_seconds: Optional[float] = None
+    containers_running: Optional[int] = None
+    gpus: list[GpuMetrics] = []
+
+
+class DeploymentLog(BaseModel):
+    id: str
+    node_id: str
+    created_at: str
+    status: str
+    action: str = "up"
+    log_output: str
+
+
+# ---------------------------------------------------------------------------
+# Jobs (one-off containers: model training, fine-tuning, batch inference...)
+# ---------------------------------------------------------------------------
+
+JobStatus = Literal["pending", "running", "succeeded", "failed", "cancelled", "unknown"]
+
+
+class JobCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    node_id: str
+    image: str = Field(min_length=1)
+    command: list[str] = []
+    env: dict[str, str] = {}
+    volumes: list[VolumeMapping] = []
+    # "all", a count ("1", "2") or explicit devices ("device=0,1"). None = no GPU.
+    gpus: Optional[str] = Field(default=None, pattern=r"^(all|\d+|device=\d+(,\d+)*)$")
+    shm_size: Optional[str] = Field(default=None, pattern=r"^\d+[bkmg]?$")
+    ipc_host: bool = False
+    workdir: Optional[str] = None
+
+
+class Job(JobCreate):
+    id: str
+    status: JobStatus = "pending"
+    container_name: str
+    created_at: str
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    exit_code: Optional[int] = None
+    error: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# LLM endpoints
+# ---------------------------------------------------------------------------
+
+class LLMEndpoint(BaseModel):
+    service_id: str
+    service_name: str
+    api_kind: Literal["ollama", "openai"]
+    node_id: str
+    node_name: str
+    base_url: str
+
+
+class LLMModel(BaseModel):
+    name: str
+    size_bytes: Optional[int] = None
+    modified_at: Optional[str] = None
+    family: Optional[str] = None
+    parameter_size: Optional[str] = None
+    quantization: Optional[str] = None
+
+
+class ModelPullRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)

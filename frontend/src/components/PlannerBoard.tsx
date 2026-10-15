@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { Node, ServiceTemplate, ServiceAllocation, PlanValidation, PlanRecommendation } from '../types';
 import { ConflictAlerts } from './ConflictAlerts';
+import { CATEGORY_LABELS } from '../categories';
+import type { ServiceCategory } from '../types';
 
 interface PlannerBoardProps {
   nodes: Node[];
@@ -39,14 +41,12 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [editingAlloc, setEditingAlloc] = useState<ServiceAllocation | null>(null);
 
+  const present = new Set(catalog.map((s) => s.category));
   const categories = [
     { id: 'all', label: 'All Services' },
-    { id: 'media', label: 'Media & Streaming' },
-    { id: 'arr', label: '*arr Stack' },
-    { id: 'ai', label: 'AI & Inference' },
-    { id: 'privacy', label: 'Privacy & Search' },
-    { id: 'database', label: 'Databases' },
-    { id: 'management', label: 'Management' },
+    ...(Object.keys(CATEGORY_LABELS) as ServiceCategory[])
+      .filter((c) => present.has(c))
+      .map((c) => ({ id: c, label: CATEGORY_LABELS[c] })),
   ];
 
   const filteredCatalog = catalog.filter((svc) => {
@@ -58,8 +58,8 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
     return (
       allocations.find((a) => a.service_id === serviceId) || {
         service_id: serviceId,
-        node_id: nodes[0]?.id || null,
-        enabled: true,
+        node_id: null,
+        enabled: false,
         port_overrides: {},
         env_overrides: {},
         volume_overrides: {},
@@ -71,7 +71,9 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
     const current = getAlloc(serviceId);
     onUpdateAllocation({
       ...current,
-      node_id: nodeId,
+      node_id: nodeId || null,
+      // Picking a node signals intent to run the service there.
+      enabled: nodeId ? true : current.enabled,
     });
   };
 
@@ -80,6 +82,8 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
     onUpdateAllocation({
       ...current,
       enabled: !current.enabled,
+      // Enabling an unplaced service on a single-node setup places it there.
+      node_id: current.node_id || (nodes.length === 1 ? nodes[0].id : null),
     });
   };
 
@@ -95,7 +99,7 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
             <span>Intelligent Homelab Placement Planner</span>
           </h1>
           <p className="text-xs text-gray-300 mt-1">
-            Assign services across your 4 devices. The engine detects port collisions, balances RAM/CPU quotas, and matches GPU hardware.
+            Enable services and assign them to nodes. The engine detects port collisions, balances RAM/CPU quotas, matches GPUs and VRAM, and checks dependencies.
           </p>
         </div>
 
@@ -263,9 +267,9 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
                       <select
                         value={alloc.node_id || ''}
                         onChange={(e) => handleNodeChange(svc.id, e.target.value)}
-                        disabled={!alloc.enabled}
-                        className="bg-dark-900 border border-dark-600 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500 font-medium"
+                        className="bg-dark-900 border border-dark-600 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500 font-medium max-w-[240px]"
                       >
+                        <option value="">— Unassigned —</option>
                         {nodes.map((n) => (
                           <option key={n.id} value={n.id}>
                             {n.name} ({n.os_type})
@@ -294,7 +298,7 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
                         </span>
                         {svc.preferred_gpu_type !== 'none' && (
                           <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800 text-[10px]">
-                            GPU: {svc.preferred_gpu_type}
+                            GPU{svc.requires_gpu ? ' required' : ''}: {svc.preferred_gpu_type}
                           </span>
                         )}
                       </div>
@@ -348,9 +352,10 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
                 <label className="text-xs text-gray-300 font-medium block mb-1">Assigned Target Node</label>
                 <select
                   value={editingAlloc.node_id || ''}
-                  onChange={(e) => setEditingAlloc({ ...editingAlloc, node_id: e.target.value })}
+                  onChange={(e) => setEditingAlloc({ ...editingAlloc, node_id: e.target.value || null })}
                   className="w-full bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-sm text-white"
                 >
+                  <option value="">— Unassigned —</option>
                   {nodes.map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.name} ({n.os_type})

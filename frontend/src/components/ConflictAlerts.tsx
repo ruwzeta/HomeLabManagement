@@ -18,7 +18,7 @@ export const ConflictAlerts: React.FC<ConflictAlertsProps> = ({ validation }) =>
         <div className="flex items-center space-x-3">
           <CheckCircle2 className="w-5 h-5 flex-shrink-0 text-emerald-400" />
           <span className="text-sm font-medium">
-            Plan is optimal! No port collisions or resource oversubscription detected across your 4 devices.
+            Plan is optimal! No port collisions or resource oversubscription detected across your fleet.
           </span>
         </div>
         <span className="text-xs bg-emerald-900/50 px-2.5 py-1 rounded-full border border-emerald-700/50">

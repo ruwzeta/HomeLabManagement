@@ -5,6 +5,9 @@ import { PlannerBoard } from './components/PlannerBoard';
 import { NodeManager } from './components/NodeManager';
 import { ServiceCatalog } from './components/ServiceCatalog';
 import { DeployManager } from './components/DeployManager';
+import { ContainerManager } from './components/ContainerManager';
+import { AILab } from './components/AILab';
+import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
   ServiceTemplate,
@@ -13,11 +16,16 @@ import {
   PlanRecommendation,
   SSHTestResult
 } from './types';
-import { api } from './api';
+import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'ai' | 'catalog' | 'deploy';
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<'topology' | 'planner' | 'nodes' | 'catalog' | 'deploy'>('topology');
+  const [activeTab, setActiveTab] = useState<Tab>('topology');
+  const [needsToken, setNeedsToken] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [containersNodeId, setContainersNodeId] = useState<string | undefined>();
   const [nodes, setNodes] = useState<Node[]>([]);
   const [catalog, setCatalog] = useState<ServiceTemplate[]>([]);
   const [allocations, setAllocations] = useState<ServiceAllocation[]>([]);
@@ -28,10 +36,14 @@ export function App() {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    const onAuthRequired = () => setNeedsToken(true);
+    window.addEventListener('homeorch:auth-required', onAuthRequired);
     loadAllData();
+    return () => window.removeEventListener('homeorch:auth-required', onAuthRequired);
   }, []);
 
   const loadAllData = async () => {
+    setLoadError(null);
     try {
       const [fetchedNodes, fetchedCatalog, fetchedAllocs, fetchedValidation] = await Promise.all([
         api.getNodes(),
@@ -43,8 +55,12 @@ export function App() {
       setCatalog(fetchedCatalog);
       setAllocations(fetchedAllocs);
       setValidation(fetchedValidation);
-    } catch (err) {
-      console.error('Failed to load initial data:', err);
+      setNeedsToken(false);
+    } catch (err: any) {
+      if (!(err instanceof AuthRequiredError)) {
+        console.error('Failed to load initial data:', err);
+        setLoadError(err.message || 'Failed to reach the HomeOrch API');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -66,12 +82,17 @@ export function App() {
   const handleToggleService = async (serviceId: string) => {
     const existing = allocations.find((a) => a.service_id === serviceId);
     if (existing) {
-      const updated = { ...existing, enabled: !existing.enabled };
+      const enabling = !existing.enabled;
+      const updated = {
+        ...existing,
+        enabled: enabling,
+        node_id: existing.node_id || (enabling && nodes.length === 1 ? nodes[0].id : null),
+      };
       await handleUpdateAllocation(updated);
     } else {
       const newAlloc: ServiceAllocation = {
         service_id: serviceId,
-        node_id: nodes[0]?.id || null,
+        node_id: nodes.length === 1 ? nodes[0].id : null,
         enabled: true,
         port_overrides: {},
         env_overrides: {},
@@ -125,8 +146,25 @@ export function App() {
     return res;
   };
 
-  const handleGetContainers = async (nodeId: string) => {
-    return await api.getContainers(nodeId);
+  const handleDiscover = async (nodeId: string) => {
+    const res = await api.discoverNode(nodeId);
+    await loadAllData();
+    return res;
+  };
+
+  const handleOpenContainers = (nodeId: string) => {
+    setContainersNodeId(nodeId);
+    setActiveTab('containers');
+  };
+
+  const handleCreateCustomService = async (svc: Partial<ServiceTemplate>) => {
+    await api.createCustomService(svc);
+    await loadAllData();
+  };
+
+  const handleDeleteCustomService = async (serviceId: string) => {
+    await api.deleteCustomService(serviceId);
+    await loadAllData();
   };
 
   const handleNavigateDeploy = (nodeId: string) => {
@@ -137,6 +175,10 @@ export function App() {
   const activeServicesCount = allocations.filter((a) => a.enabled).length;
   const onlineCount = nodes.filter((n) => n.status === 'online').length;
   const hasErrors = (validation?.errors?.length || 0) > 0;
+
+  if (needsToken) {
+    return <TokenPrompt onSubmit={async () => { setIsLoading(true); await loadAllData(); }} />;
+  }
 
   if (isLoading) {
     return (
@@ -161,6 +203,15 @@ export function App() {
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {loadError && (
+          <div className="mb-6 p-3 rounded-xl bg-rose-950/40 border border-rose-800 text-rose-300 text-xs flex items-center justify-between">
+            <span>Could not load data from the HomeOrch API: {loadError}</span>
+            <button onClick={loadAllData} className="px-3 py-1 rounded-lg bg-dark-700 text-gray-200">
+              Retry
+            </button>
+          </div>
+        )}
+
         {activeTab === 'topology' && (
           <TopologyView
             nodes={nodes}
@@ -194,15 +245,22 @@ export function App() {
             onSaveNode={handleSaveNode}
             onDeleteNode={handleDeleteNode}
             onTestSSH={handleTestSSH}
-            onGetContainers={handleGetContainers}
+            onDiscover={handleDiscover}
+            onOpenContainers={handleOpenContainers}
           />
         )}
+
+        {activeTab === 'containers' && <ContainerManager nodes={nodes} initialNodeId={containersNodeId} />}
+
+        {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
 
         {activeTab === 'catalog' && (
           <ServiceCatalog
             catalog={catalog}
             allocations={allocations}
             onToggleService={handleToggleService}
+            onCreateCustomService={handleCreateCustomService}
+            onDeleteCustomService={handleDeleteCustomService}
           />
         )}
 
@@ -215,7 +273,7 @@ export function App() {
       </main>
 
       <footer className="border-t border-dark-800 py-6 text-center text-xs text-gray-500">
-        HomeOrch Homelab Orchestration Platform • Multi-Node (Ubuntu, Pop!_OS, Windows WSL)
+        HomeOrch Homelab Orchestration Platform • Containers, local LLMs & GPU jobs across your fleet
       </footer>
     </div>
   );
