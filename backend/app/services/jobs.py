@@ -29,7 +29,8 @@ def _host_path(node: Node, path: str) -> str:
 
 
 def build_run_command(job: Job, node: Node) -> str:
-    args = ["docker", "run", "-d", "--name", job.container_name, "--label", f"homeorch.job={job.id}"]
+    args = ["docker", "run", "-d", "--name", job.container_name, "--label", f"homeorch.job={job.id}",
+            "--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"]
     if job.gpus:
         if node.gpu_vendor in ("intel", "amd"):
             args += ["--device", "/dev/dri"]

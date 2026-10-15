@@ -184,6 +184,7 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
             "image": svc.image,
             "container_name": alloc.service_id,
             "restart": "unless-stopped",
+            "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
             "networks": ["homelab-network"],
         }
 
