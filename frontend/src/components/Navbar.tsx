@@ -1,9 +1,10 @@
 import React from 'react';
-import { Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive } from 'lucide-react';
+import { Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit } from 'lucide-react';
+import type { Tab } from '../App';
 
 interface NavbarProps {
-  activeTab: 'topology' | 'planner' | 'nodes' | 'catalog' | 'deploy';
-  setActiveTab: (tab: 'topology' | 'planner' | 'nodes' | 'catalog' | 'deploy') => void;
+  activeTab: Tab;
+  setActiveTab: (tab: Tab) => void;
   onlineCount: number;
   totalNodes: number;
   activeServicesCount: number;
@@ -23,23 +24,23 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16">
           {/* Logo */}
-          <div className="flex items-center space-x-3 cursor-pointer" onClick={() => setActiveTab('topology')}>
+          <div className="flex items-center space-x-3 cursor-pointer flex-shrink-0 mr-4" onClick={() => setActiveTab('topology')}>
             <div className="p-2 bg-gradient-to-tr from-cyan-600 to-emerald-500 rounded-lg text-white shadow-lg shadow-cyan-500/20">
               <Server className="w-6 h-6" />
             </div>
             <div>
               <div className="flex items-center space-x-2">
                 <span className="text-xl font-bold tracking-tight text-white">HomeOrch</span>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-400 border border-cyan-800">
+                <span className="hidden xl:inline text-xs px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-400 border border-cyan-800 whitespace-nowrap">
                   Fleet Manager
                 </span>
               </div>
-              <p className="text-xs text-gray-400">Multi-Node Homelab Orchestrator</p>
+              <p className="text-xs text-gray-400 whitespace-nowrap hidden md:block">Homelab Orchestrator</p>
             </div>
           </div>
 
           {/* Navigation Tabs */}
-          <nav className="flex space-x-1 sm:space-x-2">
+          <nav className="flex space-x-1 overflow-x-auto">
             <button
               onClick={() => setActiveTab('topology')}
               className={`flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
@@ -49,7 +50,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <LayoutGrid className="w-4 h-4" />
-              <span>Topology</span>
+              <span className="hidden lg:inline whitespace-nowrap">Topology</span>
             </button>
 
             <button
@@ -61,7 +62,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <Cpu className="w-4 h-4" />
-              <span>Smart Planner</span>
+              <span className="hidden lg:inline whitespace-nowrap">Smart Planner</span>
               {hasErrors && (
                 <span className="w-2 h-2 rounded-full bg-rose-500 absolute top-1.5 right-1.5 animate-pulse" />
               )}
@@ -76,7 +77,31 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <HardDrive className="w-4 h-4" />
-              <span>Nodes ({totalNodes})</span>
+              <span className="hidden lg:inline whitespace-nowrap">Nodes ({totalNodes})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('containers')}
+              className={`flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === 'containers'
+                  ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
+                  : 'text-gray-400 hover:text-gray-200 hover:bg-dark-700'
+              }`}
+            >
+              <Container className="w-4 h-4" />
+              <span className="hidden lg:inline whitespace-nowrap">Containers</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('ai')}
+              className={`flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === 'ai'
+                  ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
+                  : 'text-gray-400 hover:text-gray-200 hover:bg-dark-700'
+              }`}
+            >
+              <BrainCircuit className="w-4 h-4" />
+              <span className="hidden lg:inline whitespace-nowrap">AI Lab</span>
             </button>
 
             <button
@@ -88,7 +113,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <Box className="w-4 h-4" />
-              <span>Catalog</span>
+              <span className="hidden lg:inline whitespace-nowrap">Catalog</span>
             </button>
 
             <button
@@ -100,12 +125,12 @@ export const Navbar: React.FC<NavbarProps> = ({
               }`}
             >
               <Rocket className="w-4 h-4" />
-              <span>Deploy</span>
+              <span className="hidden lg:inline whitespace-nowrap">Deploy</span>
             </button>
           </nav>
 
           {/* Status Badges */}
-          <div className="hidden lg:flex items-center space-x-4 text-xs">
+          <div className="hidden 2xl:flex items-center space-x-4 text-xs">
             <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-dark-900 border border-dark-700">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
               <span className="text-gray-400">Fleet:</span>

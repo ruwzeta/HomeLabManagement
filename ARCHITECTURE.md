@@ -1,74 +1,100 @@
-# HomeOrch: Multi-Node Homelab Planner & Orchestrator
+# HomeOrch Architecture
 
-**HomeOrch** is an application designed to plan, optimize, deploy, and manage multi-node homelab infrastructure across mixed Linux and Windows WSL environments.
+HomeOrch plans, deploys and operates containers across the machines on a home network, with first-class support for local LLM servers and GPU training jobs.
 
 ---
 
-## 1. Fleet & Workload Architecture
+## 1. Overview
 
 ```mermaid
 graph TD
-    UI["HomeOrch Web Dashboard (FastAPI + React/Tailwind)"]
-    
-    subgraph Fleet ["4 Homelab Nodes"]
-        N1["Node 1: Ubuntu (Primary/Media Storage)"]
-        N2["Node 2: Ubuntu (Database & Privacy Core)"]
-        N3["Node 3: Pop!_OS (GPU Compute & Workstation)"]
-        N4["Node 4: Windows WSL (Dev & Secondary Services)"]
-    end
-
-    UI -->|SSH / SFTP / Docker API| N1
-    UI -->|SSH / SFTP / Docker API| N2
-    UI -->|SSH / SFTP / Docker API| N3
-    UI -->|SSH (WSL OpenSSH) / Docker API| N4
-
-    subgraph ServiceCatalog ["Planned Workloads"]
-        S_Media["Jellyfin + *arr Stack + Jellyseerr"]
-        S_AI["LightRAG + SearXNG"]
-        S_Data["PostgreSQL (pgvector)"]
-        S_Mgmt["Portainer Server + Portainer Agents"]
-    end
+    UI["Web UI (React + Tailwind)"] -->|REST + streamed text| API["FastAPI backend"]
+    API --> DB[("SQLite: nodes, allocations, custom services, jobs, secrets, deploy history")]
+    API --> EX{"Executor"}
+    EX -->|"local shell + /var/run/docker.sock"| LOCAL["This host"]
+    EX -->|"SSH / SFTP (paramiko)"| N1["Linux server"]
+    EX -->|"SSH / SFTP"| N2["GPU workstation"]
+    EX -->|"SSH / SFTP"| N3["Windows WSL2"]
+    API -->|"HTTP"| OLLAMA["Ollama / vLLM APIs on nodes"]
 ```
 
----
+Everything that touches a node goes through the **Executor** interface (`run`, `stream`, `write_file`):
 
-## 2. Core Capabilities
+- `LocalExecutor` — runs commands on the HomeOrch machine.
+- `SSHExecutor` — runs commands over SSH. Host keys are pinned on first use in `data/known_hosts`, and a changed key is refused.
 
-### A. Intelligent Placement Engine (The Planner)
-- **Constraint-Aware Scheduling**:
-  - **GPU Affinity**: Matches GPU-heavy workloads (Jellyfin transcoding, LightRAG LLM/embeddings) to nodes with Nvidia CUDA or Intel QuickSync.
-  - **Storage Locality**: Locates high-I/O databases (PostgreSQL) and media storage on nodes with appropriate disk arrays or mount paths.
-  - **Memory & CPU Budgets**: Prevents oversubscription by tracking RAM/CPU quotas across all 4 nodes.
-  - **Port Collision Prevention**: Verifies that no two containers bind to the same host port on the same physical/virtual node.
-- **Cross-Node Service Linking**: Automatically configures environment variables so that services spanning multiple nodes (e.g., Jellyseerr on Node 1 connecting to Jellyfin on Node 3 and Sonarr on Node 2) know each other's target IP and exposed ports.
+Container management, metrics, discovery, deployment and jobs all use the `docker` CLI through the executor. No agent runs on the nodes.
 
-### B. Pre-Seeded Service Catalog
-1. **Media Stack**:
-   - **Jellyfin**: Hardware transcoding config (VA-API / NVENC), volume mappings.
-   - **Radarr & Sonarr**: Movie & TV management.
-   - **Prowlarr**: Unified indexer manager with automated sync.
-   - **Bazarr**: Subtitle automation.
-   - **Jellyseerr**: Media discovery & request frontend.
-   - **qBittorrent / Gluetun**: VPN-tunneled download manager.
-2. **AI & Privacy / Search**:
-   - **LightRAG**: Graph-based RAG service with Ollama / OpenAI backend and vector storage.
-   - **SearXNG**: Private metasearch engine with Redis caching.
-   - **Degoog / Privacy**: Vaultwarden (password vault), AdGuard Home (local DNS filtering).
-3. **Data & Management**:
-   - **PostgreSQL 16**: Pre-configured with persistent storage and optional `pgvector`.
-   - **Portainer**: Portainer CE on Node 1, Portainer Edge/Docker Agents on Nodes 2, 3, and 4.
-   - **Reverse Proxy**: Caddy / Nginx Proxy Manager for internal HTTPS domain routing.
+Blocking work runs in worker threads. Long streams (`docker logs -f`, `docker compose up`) are bridged to async responses by `iterate_blocking`. It signals a stop event when the client disconnects, so threads and SSH channels are released.
 
-### C. SSH & Docker Orchestration
-- **Agentless SSH Engine**: Connects to Ubuntu, Pop!_OS, and Windows WSL OpenSSH.
-- **Compose Generator**: Generates clean, production-grade `docker-compose.yml` and `.env` files per node.
-- **Remote Lifecycle Management**: Pushes stacks to remote paths (e.g. `/opt/homelab/<service>` or `~/homelab/<service>`) and invokes `docker compose pull && docker compose up -d`.
-- **Live Terminal & Metrics**: WebSocket streaming of deployment output and container health states.
+## 2. Data model
 
----
+| Entity | Notes |
+| :-- | :-- |
+| **Node** | Connection (`ssh`/`local`), hardware (CPU, RAM, disk, `gpu_vendor`, `gpu_count`, `gpu_vram_gb`), deploy dir, live status. |
+| **ServiceTemplate** | Built-in (`catalog.py`) or custom (DB). Image, ports, volumes, env, command, GPU preference/requirement, VRAM, `always_on`, `api_kind`. |
+| **ServiceAllocation** | Service → node, enabled flag, port/env/volume overrides. |
+| **Job** | One-off container (`homeorch-job-<id>`, labelled `homeorch.job`) with GPU/shm/IPC options and tracked status. |
+| **Secret** | Random value generated on first use of `{{secret:name}}`. |
+| **DeploymentLog** | Output and result of every deploy / stop. |
 
-## 3. Technology Stack
+Schema changes are applied at startup by adding missing columns, so existing databases upgrade in place.
 
-- **Backend**: Python 3.12, FastAPI, AsyncIO, Paramiko, Pydantic v2, SQLite.
-- **Frontend**: Vite, React 18, Tailwind CSS, Lucide Icons, interactive Topology visualizer.
-- **Packaging**: Self-contained web app with FastAPI serving the production frontend build. Single command to launch locally or run in Docker.
+## 3. Planning
+
+- **Validation**:
+  - port collisions per node
+  - RAM overcommit (error) and high usage (warning)
+  - CPU overcommit
+  - GPU requirement vs. vendor
+  - VRAM fit
+  - always-on services placed on WSL desktops
+  - missing dependencies
+  - enabled-but-unassigned services
+- **Auto-placement**: a greedy pass that places GPU-hungry services first. Each candidate node is scored on:
+  - GPU vendor match and VRAM fit
+  - RAM headroom (10% kept back for the OS)
+  - port collisions
+  - co-location with dependencies and dependents
+  - shared absolute host paths (e.g. `/media/*`, so the *arr stack lands with Jellyfin)
+  - always-on suitability
+  - keeping GPU boxes free for workloads that need them
+
+## 4. Compose generation
+
+Per node, HomeOrch renders one compose project, with every service on a shared `homelab-network`. Templates can contain placeholders:
+
+| Placeholder | Resolves to |
+| :-- | :-- |
+| `{{service:<id>:url|host|port[:cport]}}` | Same node → `http://<container>:<container-port>`; other node → `http://<node-ip>:<host-port>` |
+| `{{node:host}}` | This node's address |
+| `{{self:port:<cport>}}` | This service's published port |
+| `{{secret:<name>}}` | `${SECRET_<NAME>}` in YAML; value written to `.env` (mode 600) |
+
+GPU passthrough is derived from the node's vendor:
+
+| Node GPU vendor | Compose output |
+| :-- | :-- |
+| NVIDIA | `deploy.resources.reservations.devices` (count or `all`) |
+| Intel | `/dev/dri` |
+| AMD | `/dev/dri` + `/dev/kfd` |
+
+## 5. API surface
+
+| Prefix | Purpose |
+| :-- | :-- |
+| `/api/nodes` | CRUD, `test-ssh`, `discover`, `metrics`, `containers` (+ actions, logs, follow), `stats`, `images` |
+| `/api/fleet/metrics` | Metrics for every node, gathered in parallel |
+| `/api/services` | Catalog, custom services, allocations |
+| `/api/planner` | `validate`, `auto-optimize`, `apply-recommendations` |
+| `/api/deploy` | `preview`, `execute/{node}/stream`, `stop/{node}/stream`, `history`, `export-all` |
+| `/api/jobs` | Launch, list (status refreshed), logs / follow, cancel, delete |
+| `/api/llm` | Endpoints, models, loaded models, pull (streamed), delete |
+
+When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. A `?token=` query parameter is also accepted for download links.
+
+## 6. Technology
+
+- **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
+- **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.
+- **Packaging**: a multi-stage Docker image that builds the UI and bundles the Docker CLI and compose plugin.

@@ -1,0 +1,244 @@
+"""Unit tests for compose generation, planning, parsing and streaming."""
+import threading
+import time
+
+import yaml
+
+from app.models import Job, Node, ServiceAllocation, VolumeMapping
+from app.services.catalog import catalog_map, get_builtin_catalog
+from app.services.compose_gen import RenderContext, generate_node_compose
+from app.services.docker_ops import (
+    DockerError,
+    parse_discovery,
+    parse_metrics,
+    validate_container_ref,
+)
+from app.services.jobs import build_run_command
+from app.services.planner import auto_optimize_plan, validate_plan
+
+import pytest
+
+
+def _node(id, **kw):
+    defaults = dict(name=id, hostname=f"10.0.0.{len(id)}", cpu_cores=8, ram_gb=32)
+    defaults.update(kw)
+    return Node(id=id, **defaults)
+
+
+GPU = _node("gpu", hostname="10.0.0.10", has_gpu=True, gpu_vendor="nvidia", gpu_count=1,
+            gpu_info="RTX 4070", gpu_vram_gb=12, ram_gb=64)
+MEDIA = _node("media", hostname="10.0.0.11", has_gpu=True, gpu_vendor="intel", gpu_count=1, gpu_info="UHD 770")
+CORE = _node("core", hostname="10.0.0.12", ram_gb=16)
+WSL = _node("wsl", hostname="10.0.0.13", os_type="windows_wsl", ram_gb=16)
+
+
+def _ctx(placements, secrets=None, nodes=(GPU, MEDIA, CORE, WSL)):
+    catalog = catalog_map(get_builtin_catalog())
+    allocs = [ServiceAllocation(service_id=s, node_id=n, enabled=True) for s, n in placements.items()]
+    return RenderContext(nodes=list(nodes), allocations=allocs, catalog=catalog, secrets=secrets or {})
+
+
+def _services(compose_yaml):
+    return yaml.safe_load(compose_yaml)["services"]
+
+
+def test_same_node_links_use_container_network():
+    ctx = _ctx({"ollama": "gpu", "open-webui": "gpu"}, secrets={"open_webui_secret": "abc"})
+    compose, env, warnings = generate_node_compose(GPU, ctx)
+    webui_env = _services(compose)["open-webui"]["environment"]
+    assert "OLLAMA_BASE_URL=http://ollama:11434" in webui_env
+    assert warnings == []
+
+
+def test_cross_node_links_use_node_ip_and_host_port():
+    ctx = _ctx({"ollama": "gpu", "postgresql": "core", "lightrag": "media"},
+               secrets={"postgres_password": "pw"})
+    ctx.allocations[1].port_overrides = {5432: 15432}
+    compose, env, _ = generate_node_compose(MEDIA, ctx)
+    lightrag_env = _services(compose)["lightrag"]["environment"]
+    assert "LLM_BINDING_HOST=http://10.0.0.10:11434" in lightrag_env
+    assert "POSTGRES_HOST=10.0.0.12" in lightrag_env
+    assert "POSTGRES_PORT=15432" in lightrag_env
+
+
+def test_secrets_go_to_env_file_not_yaml():
+    ctx = _ctx({"postgresql": "core"}, secrets={"postgres_password": "super-secret-value"})
+    compose, env, _ = generate_node_compose(CORE, ctx)
+    assert "super-secret-value" not in compose
+    assert "POSTGRES_PASSWORD=${SECRET_POSTGRES_PASSWORD}" in _services(compose)["postgresql"]["environment"]
+    assert "SECRET_POSTGRES_PASSWORD=super-secret-value" in env
+
+
+def test_literal_dollar_is_escaped():
+    ctx = _ctx({"postgresql": "core"}, secrets={"postgres_password": "x"})
+    ctx.allocations[0].env_overrides = {"POSTGRES_USER": "us$er"}
+    compose, _, _ = generate_node_compose(CORE, ctx)
+    assert "POSTGRES_USER=us$$er" in _services(compose)["postgresql"]["environment"]
+
+
+def test_unresolved_link_warns():
+    ctx = _ctx({"open-webui": "core"}, secrets={"open_webui_secret": "x"})
+    _, _, warnings = generate_node_compose(CORE, ctx)
+    assert any("ollama" in w for w in warnings)
+
+
+def test_gpu_passthrough_by_vendor():
+    ctx = _ctx({"ollama": "gpu", "jellyfin": "media", "postgresql": "core"}, secrets={"postgres_password": "x"})
+    ollama = _services(generate_node_compose(GPU, ctx)[0])["ollama"]
+    devices = ollama["deploy"]["resources"]["reservations"]["devices"][0]
+    assert devices["driver"] == "nvidia" and devices["count"] == "all"
+
+    jellyfin = _services(generate_node_compose(MEDIA, ctx)[0])["jellyfin"]
+    assert jellyfin["devices"] == ["/dev/dri:/dev/dri"]
+
+    pg = _services(generate_node_compose(CORE, ctx)[0])["postgresql"]
+    assert "deploy" not in pg and "devices" not in pg
+
+
+def test_vllm_command_and_ipc():
+    ctx = _ctx({"vllm": "gpu"})
+    vllm = _services(generate_node_compose(GPU, ctx)[0])["vllm"]
+    assert vllm["ipc"] == "host"
+    assert "--model" in vllm["command"]
+
+
+def test_planner_places_by_hardware():
+    nodes = [GPU, MEDIA, CORE, WSL]
+    catalog = get_builtin_catalog()
+    wanted = ["ollama", "open-webui", "vllm", "jellyfin", "radarr", "sonarr", "postgresql", "vaultwarden"]
+    allocs = [ServiceAllocation(service_id=s, enabled=True) for s in wanted]
+    recs = {r.service_id: r.recommended_node_id for r in auto_optimize_plan(nodes, catalog, allocs)}
+
+    assert set(recs) == set(wanted)
+    assert recs["ollama"] == "gpu"
+    assert recs["vllm"] == "gpu"
+    assert recs["jellyfin"] == "media"  # Intel QuickSync
+    assert recs["radarr"] == recs["jellyfin"]  # shares /media volumes
+    assert recs["sonarr"] == recs["jellyfin"]
+    assert recs["postgresql"] != "wsl"
+    assert recs["vaultwarden"] != "wsl"
+
+
+def test_planner_skips_gpu_only_service_without_gpu():
+    allocs = [ServiceAllocation(service_id="vllm", enabled=True)]
+    assert auto_optimize_plan([CORE, WSL], get_builtin_catalog(), allocs) == []
+
+
+def test_validation_flags_gpu_and_dependencies():
+    catalog = catalog_map(get_builtin_catalog())
+    allocs = [
+        ServiceAllocation(service_id="vllm", node_id="core", enabled=True),
+        ServiceAllocation(service_id="open-webui", node_id="core", enabled=True),
+        ServiceAllocation(service_id="mlflow", node_id=None, enabled=True),
+    ]
+    val = validate_plan([GPU, CORE], allocs, catalog)
+    assert not val.is_valid
+    assert any("vLLM" in e and "GPU" in e for e in val.errors)
+    assert any("depends on 'Ollama'" in w for w in val.warnings)
+    assert any("not assigned to a node" in w for w in val.warnings)
+
+
+def test_validation_port_conflict():
+    catalog = catalog_map(get_builtin_catalog())
+    allocs = [
+        ServiceAllocation(service_id="ollama", node_id="gpu", enabled=True),
+        ServiceAllocation(service_id="vllm", node_id="gpu", enabled=True, port_overrides={8000: 11434}),
+    ]
+    val = validate_plan([GPU], allocs, catalog)
+    assert val.port_conflicts and val.port_conflicts[0]["port"] == 11434
+
+
+def test_parse_discovery_intel_igpu():
+    facts = parse_discovery("\n".join([
+        "OS=Debian GNU/Linux 12", "CPU=4", "MEM_KB=16000000", "DISK_KB=500000000", "DRI=1",
+        "PCI=00:02.0 VGA compatible controller: Intel Corporation AlderLake-S GT1 (rev 0c)",
+    ]))
+    assert facts.gpu_vendor == "intel"
+    assert facts.cpu_cores == 4
+    assert facts.ram_gb == 15.3
+
+
+def test_parse_discovery_multi_nvidia_prefers_docker_info():
+    facts = parse_discovery("\n".join([
+        "CPU=2", "MEM_KB=2000000", "DOCKER_INFO=32 135000000000",
+        "NVIDIA=NVIDIA RTX A6000, 49140", "NVIDIA=NVIDIA RTX A6000, 49140",
+    ]), prefer_docker_info=True)
+    assert facts.cpu_cores == 32
+    assert facts.ram_gb == 125.7
+    assert facts.gpu_count == 2 and facts.gpu_info.endswith("x2")
+
+
+def test_parse_discovery_no_gpu():
+    assert parse_discovery("CPU=4\nMEM_KB=1000").gpu_vendor == "none"
+
+
+def test_parse_metrics_with_gpu():
+    sep = "@@HOMEORCH@@"
+    output = sep.join([
+        "0.50 0.40 0.30 1/200 1234\n",
+        "MemTotal:       32000000 kB\nMemAvailable:   16000000 kB\n",
+        "1000000000 250000000\n",
+        "3600.5 7000.0\n",
+        "12\n",
+        "7\n",
+        "0, NVIDIA GeForce RTX 4070, 87, 9000, 12282, 66, 180.5\n",
+    ])
+    m = parse_metrics("gpu", output)
+    assert m.load_1 == 0.5 and m.cpu_cores == 12 and m.containers_running == 7
+    assert m.mem_used_mb == 15625.0
+    assert m.gpus[0].utilization_percent == 87 and m.gpus[0].memory_total_mb == 12282
+
+
+@pytest.mark.parametrize("ref", ["abc;rm -rf /", "$(id)", "../x", "-rf", ""])
+def test_container_ref_validation_rejects_injection(ref):
+    with pytest.raises(DockerError):
+        validate_container_ref(ref)
+
+
+def test_job_command_is_quoted():
+    job = Job(
+        id="j1", container_name="homeorch-job-j1", created_at="now", name="t", node_id="gpu",
+        image="pytorch/pytorch:latest", command=["python", "-c", "print('hi'); import os"],
+        env={"NOTE": "a b $HOME"}, gpus="device=0,1", shm_size="16g", ipc_host=True,
+        volumes=[VolumeMapping(host_path="/data/sets", container_path="/data", mode="ro")],
+    )
+    cmd = build_run_command(job, GPU)
+    assert "--gpus '\"device=0,1\"'" in cmd
+    assert "'NOTE=a b $HOME'" in cmd
+    assert "'print('\"'\"'hi'\"'\"'); import os'" in cmd
+    assert "/data/sets:/data:ro" in cmd
+
+
+def test_job_rejects_bad_env_key():
+    job = Job(id="j", container_name="c", created_at="now", name="t", node_id="gpu", image="x",
+              env={"BAD KEY": "1"})
+    with pytest.raises(DockerError):
+        build_run_command(job, GPU)
+
+
+@pytest.mark.anyio
+async def test_iterate_blocking_stops_producer_on_cancel():
+    from app.services.streaming import iterate_blocking
+
+    stopped = threading.Event()
+
+    def producer(stop):
+        try:
+            i = 0
+            while not stop.is_set():
+                yield f"{i}\n"
+                i += 1
+                time.sleep(0.01)
+        finally:
+            stopped.set()
+
+    gen = iterate_blocking(producer)
+    first = await gen.__anext__()
+    assert first == "0\n"
+    await gen.aclose()
+    assert stopped.wait(2)
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"

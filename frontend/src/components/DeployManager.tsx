@@ -8,11 +8,11 @@ import {
   FileCode,
   Server,
   Play,
-  RotateCcw,
-  ExternalLink
+  Square,
+  AlertTriangle,
 } from 'lucide-react';
 import { Node, StackPreview } from '../types';
-import { api } from '../api';
+import { api, streamText } from '../api';
 
 interface DeployManagerProps {
   nodes: Node[];
@@ -64,34 +64,29 @@ export const DeployManager: React.FC<DeployManagerProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleDeploySSH = async () => {
+  const runStream = async (path: string, intro: string) => {
     if (!selectedNode) return;
     setIsDeploying(true);
     setActiveView('logs');
-    setDeployLogs(`[CLIENT] Connecting to deployment stream for ${selectedNode.name}...\n`);
-
+    setDeployLogs(`[CLIENT] ${intro} ${selectedNode.name}...\n`);
     try {
-      const response = await fetch(`/api/deploy/execute/${selectedNode.id}/stream?pull=true`);
-      if (!response.body) {
-        setDeployLogs((prev) => prev + '[ERROR] No response body received from server.\n');
-        setIsDeploying(false);
-        return;
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        setDeployLogs((prev) => prev + chunk);
-      }
+      await streamText(path, (chunk) => setDeployLogs((prev) => prev + chunk));
     } catch (err: any) {
-      setDeployLogs((prev) => prev + `\n[ERROR] Connection error: ${err.message}\n`);
+      setDeployLogs((prev) => prev + `\n[ERROR] ${err.message}\n`);
     } finally {
       setIsDeploying(false);
     }
+  };
+
+  const handleDeploy = () => {
+    if (!selectedNode) return;
+    runStream(api.deployStreamPath(selectedNode.id, true), 'Deploying stack to');
+  };
+
+  const handleStop = () => {
+    if (!selectedNode) return;
+    if (!confirm(`Run "docker compose down" on ${selectedNode.name}? Containers are removed; volumes and data are kept.`)) return;
+    runStream(api.stopStreamPath(selectedNode.id), 'Stopping stack on');
   };
 
   return (
@@ -139,6 +134,17 @@ export const DeployManager: React.FC<DeployManagerProps> = ({
         ))}
       </div>
 
+      {preview && preview.warnings.length > 0 && (
+        <div className="p-4 rounded-xl bg-amber-950/30 border border-amber-800/60 text-amber-300 text-xs space-y-1">
+          {preview.warnings.map((w, i) => (
+            <div key={i} className="flex items-start space-x-2">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+              <span>{w}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Main Preview and Terminal Panel */}
       <div className="rounded-2xl bg-dark-800 border border-dark-700 overflow-hidden shadow-2xl">
         {/* Top bar */}
@@ -173,7 +179,7 @@ export const DeployManager: React.FC<DeployManagerProps> = ({
               }`}
             >
               <Terminal className="w-3.5 h-3.5" />
-              <span>SSH Live Terminal</span>
+              <span>Live Terminal</span>
               {isDeploying && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping ml-1" />}
             </button>
           </div>
@@ -190,12 +196,22 @@ export const DeployManager: React.FC<DeployManagerProps> = ({
             )}
 
             <button
-              onClick={handleDeploySSH}
+              onClick={handleStop}
+              disabled={isDeploying || !selectedNode}
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-dark-700 hover:bg-rose-950/60 text-rose-300 border border-dark-600 rounded-lg text-xs font-semibold transition-all disabled:opacity-50"
+              title="docker compose down"
+            >
+              <Square className="w-3.5 h-3.5" />
+              <span>Stop stack</span>
+            </button>
+
+            <button
+              onClick={handleDeploy}
               disabled={isDeploying || !selectedNode}
               className="flex items-center space-x-2 px-4 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-emerald-600/20 transition-all disabled:opacity-50"
             >
               <Play className={`w-3.5 h-3.5 ${isDeploying ? 'animate-spin' : ''}`} />
-              <span>{isDeploying ? 'Deploying...' : `Deploy via SSH to ${selectedNode?.name}`}</span>
+              <span>{isDeploying ? 'Running...' : `Deploy to ${selectedNode?.name}`}</span>
             </button>
           </div>
         </div>
@@ -220,7 +236,7 @@ export const DeployManager: React.FC<DeployManagerProps> = ({
               className="text-gray-200 leading-relaxed overflow-y-auto max-h-[550px] whitespace-pre-wrap"
             >
               {deployLogs ||
-                `[TERMINAL READY]\nClick "Deploy via SSH to ${selectedNode?.name}" above to initiate remote push, SFTP transfer, and docker compose orchestration.\n`}
+                `[TERMINAL READY]\nClick "Deploy to ${selectedNode?.name}" to write the stack files and run docker compose on the node.\n`}
             </pre>
           )}
         </div>

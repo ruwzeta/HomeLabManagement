@@ -1,0 +1,79 @@
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+# Point HomeOrch at a throwaway data dir before the app is imported.
+os.environ.setdefault("HOMEORCH_DATA_DIR", tempfile.mkdtemp(prefix="homeorch-test-"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import re  # noqa: E402
+from typing import Callable, Dict, List, Optional, Tuple, Union  # noqa: E402
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.config import settings  # noqa: E402
+from app.services import executor as ex  # noqa: E402
+
+
+class FakeExecutor(ex.Executor):
+    """Records commands and answers them from (regex -> CommandResult) rules."""
+
+    def __init__(self, rules: List[Tuple[str, Union[ex.CommandResult, Callable[[str], ex.CommandResult]]]]):
+        self.rules = rules
+        self.commands: List[str] = []
+        self.files: Dict[str, str] = {}
+
+    def _answer(self, command: str) -> ex.CommandResult:
+        self.commands.append(command)
+        for pattern, result in self.rules:
+            if re.search(pattern, command):
+                return result(command) if callable(result) else result
+        return ex.CommandResult(0, "", "")
+
+    def run(self, command, timeout=None):
+        return self._answer(command)
+
+    def stream(self, command, stop=None):
+        result = self._answer(command)
+        for line in result.stdout.splitlines(keepends=True):
+            yield line
+        yield f"{ex.EXIT_MARKER}{result.exit_code}\n"
+
+    def write_file(self, path, content, mode=0o644):
+        self.files[path] = content
+
+
+@pytest.fixture
+def fresh_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "db_path", tmp_path / "homelab.db")
+    monkeypatch.setattr(settings, "api_token", None)
+    monkeypatch.setattr(settings, "seed_demo", False)
+    monkeypatch.setattr(settings, "register_local_node", True)
+    return tmp_path
+
+
+@pytest.fixture
+def client(fresh_db):
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
+def demo_client(fresh_db, monkeypatch):
+    monkeypatch.setattr(settings, "seed_demo", True)
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
+def fake_executor(monkeypatch):
+    """Returns a factory: fake_executor(rules) installs and returns a FakeExecutor."""
+    def install(rules: Optional[list] = None) -> FakeExecutor:
+        fake = FakeExecutor(rules or [])
+        monkeypatch.setattr(ex, "get_executor", lambda node, timeout=None: fake)
+        return fake
+    return install

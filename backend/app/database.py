@@ -1,43 +1,127 @@
 import json
-import aiosqlite
-from typing import List, Optional, Dict, Any
-from app.config import settings
-from app.models import Node, ServiceAllocation, PortMapping, VolumeMapping
-from app.services.catalog import DEFAULT_CATALOG
+import logging
+import os
+import secrets as pysecrets
+import socket
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import AsyncIterator, Dict, Iterable, List, Optional
 
-async def get_db():
+import aiosqlite
+
+from app.config import settings
+from app.models import DeploymentLog, Job, Node, ServiceAllocation, ServiceTemplate
+from app.services.catalog import BUILTIN_IDS, merge_catalog
+
+logger = logging.getLogger(__name__)
+
+NODE_COLUMNS = {
+    "id": "TEXT PRIMARY KEY",
+    "name": "TEXT NOT NULL",
+    "hostname": "TEXT NOT NULL",
+    "os_type": "TEXT NOT NULL",
+    "connection_type": "TEXT NOT NULL DEFAULT 'ssh'",
+    "cpu_cores": "INTEGER NOT NULL",
+    "ram_gb": "REAL NOT NULL",
+    "disk_gb": "REAL NOT NULL",
+    "has_gpu": "INTEGER NOT NULL",
+    "gpu_info": "TEXT NOT NULL",
+    "gpu_vendor": "TEXT NOT NULL DEFAULT 'none'",
+    "gpu_count": "INTEGER NOT NULL DEFAULT 0",
+    "gpu_vram_gb": "REAL NOT NULL DEFAULT 0",
+    "ssh_user": "TEXT NOT NULL",
+    "ssh_port": "INTEGER NOT NULL",
+    "ssh_auth_type": "TEXT NOT NULL",
+    "ssh_key_path": "TEXT",
+    "ssh_password": "TEXT",
+    "deploy_dir": "TEXT NOT NULL",
+    "is_portainer_server": "INTEGER NOT NULL",
+    "status": "TEXT NOT NULL",
+    "docker_version": "TEXT",
+    "containers_running": "INTEGER NOT NULL DEFAULT 0",
+    "last_checked": "TEXT",
+    "notes": "TEXT",
+}
+NODE_BOOL_FIELDS = {"has_gpu", "is_portainer_server"}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@asynccontextmanager
+async def connect() -> AsyncIterator[aiosqlite.Connection]:
     db = await aiosqlite.connect(settings.db_path)
     db.row_factory = aiosqlite.Row
-    return db
-
-async def init_db():
-    db = await get_db()
     try:
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS nodes (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                hostname TEXT NOT NULL,
-                os_type TEXT NOT NULL,
-                cpu_cores INTEGER NOT NULL,
-                ram_gb REAL NOT NULL,
-                disk_gb REAL NOT NULL,
-                has_gpu INTEGER NOT NULL,
-                gpu_info TEXT NOT NULL,
-                ssh_user TEXT NOT NULL,
-                ssh_port INTEGER NOT NULL,
-                ssh_auth_type TEXT NOT NULL,
-                ssh_key_path TEXT,
-                ssh_password TEXT,
-                deploy_dir TEXT NOT NULL,
-                is_portainer_server INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                docker_version TEXT,
-                containers_running INTEGER NOT NULL DEFAULT 0,
-                last_checked TEXT,
-                notes TEXT
-            )
-        """)
+        yield db
+    finally:
+        await db.close()
+
+
+# ---------------------------------------------------------------------------
+# Schema & seeding
+# ---------------------------------------------------------------------------
+
+async def _add_missing_columns(db: aiosqlite.Connection, table: str, columns: Dict[str, str]) -> List[str]:
+    cursor = await db.execute(f"PRAGMA table_info({table})")
+    existing = {row["name"] for row in await cursor.fetchall()}
+    added = []
+    for name, ddl in columns.items():
+        if name not in existing:
+            await db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl.replace('PRIMARY KEY', '')}")
+            added.append(name)
+    return added
+
+
+def _infer_gpu_vendor(gpu_info: str, has_gpu: bool) -> str:
+    info = (gpu_info or "").lower()
+    if not has_gpu:
+        return "none"
+    if "nvidia" in info or "rtx" in info or "gtx" in info or "cuda" in info:
+        return "nvidia"
+    if "amd" in info or "radeon" in info or "rocm" in info:
+        return "amd"
+    return "intel"
+
+
+def detect_local_hostname() -> str:
+    if settings.local_hostname:
+        return settings.local_hostname
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))  # no packet is sent for UDP connect
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+def _local_os_type() -> str:
+    if os.path.exists("/.dockerenv"):
+        return "other"
+    try:
+        with open("/etc/os-release") as f:
+            data = dict(line.strip().split("=", 1) for line in f if "=" in line)
+        os_id = data.get("ID", "").strip('"')
+    except OSError:
+        return "other"
+    return {"ubuntu": "ubuntu", "pop": "pop_os", "debian": "debian", "fedora": "fedora"}.get(os_id, "other")
+
+
+async def init_db() -> None:
+    async with connect() as db:
+        cols = ",\n".join(f"{name} {ddl}" for name, ddl in NODE_COLUMNS.items())
+        await db.execute(f"CREATE TABLE IF NOT EXISTS nodes ({cols})")
+        added = await _add_missing_columns(db, "nodes", NODE_COLUMNS)
+        if "gpu_vendor" in added:
+            # Upgrade from v1: derive structured GPU info from the free-text field.
+            cursor = await db.execute("SELECT id, gpu_info, has_gpu FROM nodes")
+            for row in await cursor.fetchall():
+                vendor = _infer_gpu_vendor(row["gpu_info"], bool(row["has_gpu"]))
+                await db.execute(
+                    "UPDATE nodes SET gpu_vendor = ?, gpu_count = ? WHERE id = ?",
+                    (vendor, 0 if vendor == "none" else 1, row["id"]),
+                )
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS allocations (
@@ -49,7 +133,6 @@ async def init_db():
                 volume_overrides TEXT DEFAULT '{}'
             )
         """)
-
         await db.execute("""
             CREATE TABLE IF NOT EXISTS deployment_logs (
                 id TEXT PRIMARY KEY,
@@ -59,281 +142,180 @@ async def init_db():
                 log_output TEXT NOT NULL
             )
         """)
-
+        await _add_missing_columns(db, "deployment_logs", {"action": "TEXT NOT NULL DEFAULT 'up'"})
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS custom_services (
+                id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS secrets (
+                name TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
         await db.commit()
 
-        # Seed initial 4 nodes if empty
-        cursor = await db.execute("SELECT COUNT(*) as count FROM nodes")
+        cursor = await db.execute("SELECT COUNT(*) AS count FROM nodes")
         row = await cursor.fetchone()
-        if row and row["count"] == 0:
-            initial_nodes = [
-                Node(
-                    id="node-ubuntu-1",
-                    name="Ubuntu Server 01 (Media & Portainer CE)",
-                    hostname="192.168.1.101",
-                    os_type="ubuntu",
-                    cpu_cores=8,
-                    ram_gb=32.0,
-                    disk_gb=4000.0,
-                    has_gpu=True,
-                    gpu_info="Intel UHD Graphics 770 (QuickSync)",
-                    ssh_user="homelab",
-                    ssh_port=22,
-                    ssh_auth_type="key",
-                    ssh_key_path="~/.ssh/id_rsa",
-                    deploy_dir="/opt/homelab",
-                    is_portainer_server=True,
-                    notes="Primary storage array & hardware transcoding for Jellyfin."
-                ),
-                Node(
-                    id="node-ubuntu-2",
-                    name="Ubuntu Server 02 (Core Services & Database)",
-                    hostname="192.168.1.102",
-                    os_type="ubuntu",
-                    cpu_cores=4,
-                    ram_gb=16.0,
-                    disk_gb=1000.0,
-                    has_gpu=False,
-                    gpu_info="None",
-                    ssh_user="homelab",
-                    ssh_port=22,
-                    ssh_auth_type="key",
-                    ssh_key_path="~/.ssh/id_rsa",
-                    deploy_dir="/opt/homelab",
-                    is_portainer_server=False,
-                    notes="Dedicated database node running PostgreSQL with pgvector."
-                ),
-                Node(
-                    id="node-popos",
-                    name="Pop!_OS Workstation (AI & High-Compute)",
-                    hostname="192.168.1.103",
-                    os_type="pop_os",
-                    cpu_cores=12,
-                    ram_gb=64.0,
-                    disk_gb=2000.0,
-                    has_gpu=True,
-                    gpu_info="NVIDIA GeForce RTX 4070 (CUDA 12.x)",
-                    ssh_user="homelab",
-                    ssh_port=22,
-                    ssh_auth_type="key",
-                    ssh_key_path="~/.ssh/id_rsa",
-                    deploy_dir="/home/homelab/homelab",
-                    is_portainer_server=False,
-                    notes="High compute & GPU node hosting LightRAG graph indexing."
-                ),
-                Node(
-                    id="node-wsl",
-                    name="Windows WSL2 (Dev & Secondary Services)",
-                    hostname="192.168.1.104",
-                    os_type="windows_wsl",
-                    cpu_cores=8,
-                    ram_gb=16.0,
-                    disk_gb=500.0,
-                    has_gpu=False,
-                    gpu_info="None",
-                    ssh_user="user",
-                    ssh_port=2222,
-                    ssh_auth_type="password",
-                    deploy_dir="/home/user/homelab",
-                    is_portainer_server=False,
-                    notes="WSL2 instance on Windows desktop for search (SearXNG) and secondary dev stacks."
-                )
-            ]
-            for n in initial_nodes:
-                await db.execute("""
-                    INSERT INTO nodes (
-                        id, name, hostname, os_type, cpu_cores, ram_gb, disk_gb,
-                        has_gpu, gpu_info, ssh_user, ssh_port, ssh_auth_type,
-                        ssh_key_path, ssh_password, deploy_dir, is_portainer_server,
-                        status, docker_version, containers_running, notes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    n.id, n.name, n.hostname, n.os_type, n.cpu_cores, n.ram_gb, n.disk_gb,
-                    1 if n.has_gpu else 0, n.gpu_info, n.ssh_user, n.ssh_port, n.ssh_auth_type,
-                    n.ssh_key_path, n.ssh_password, n.deploy_dir, 1 if n.is_portainer_server else 0,
-                    n.status, n.docker_version, n.containers_running, n.notes
-                ))
-            await db.commit()
+        nodes_empty = bool(row and row["count"] == 0)
 
-        # Seed initial allocations if empty
-        cursor = await db.execute("SELECT COUNT(*) as count FROM allocations")
-        row = await cursor.fetchone()
-        if row and row["count"] == 0:
-            # Default sensible placement based on hardware
-            default_placements = {
-                "jellyfin": "node-ubuntu-1",       # Intel QuickSync transcoding + media storage
-                "jellyseerr": "node-ubuntu-1",     # Next to Jellyfin
-                "radarr": "node-ubuntu-1",         # Media storage access
-                "sonarr": "node-ubuntu-1",         # Media storage access
-                "prowlarr": "node-ubuntu-1",       # Arr indexer
-                "bazarr": "node-ubuntu-1",         # Subtitle scraper
-                "qbittorrent": "node-ubuntu-1",    # Download client
-                "portainer-server": "node-ubuntu-1",# Central Portainer CE Server
+    if nodes_empty and settings.seed_demo:
+        await _seed_demo()
+    elif nodes_empty and settings.register_local_node and os.name != "nt":
+        await save_node(Node(
+            id="node-local",
+            name=f"This host ({socket.gethostname()})",
+            hostname=detect_local_hostname(),
+            os_type=_local_os_type(),
+            connection_type="local",
+            ssh_user="local",
+            deploy_dir=settings.local_deploy_dir,
+            notes="The machine running HomeOrch. Containers are managed through the local Docker socket. "
+                  "Use 'Discover hardware' to detect CPU, RAM and GPUs.",
+        ))
 
-                "postgresql": "node-ubuntu-2",     # Dedicated DB node
-                "vaultwarden": "node-ubuntu-2",    # High availability privacy service
-                "portainer-agent": "node-ubuntu-2",# Agent on worker node 2
 
-                "lightrag": "node-popos",          # GPU node with RTX 4070 & 64GB RAM
+async def _seed_demo() -> None:
+    from app.services.demo_seed import DEMO_NODES, DEMO_PLACEMENTS
 
-                "searxng": "node-wsl",             # WSL2 search engine
-            }
+    for node in DEMO_NODES:
+        await save_node(node.model_copy(deep=True))
+    for svc in merge_catalog([]):
+        node_id = DEMO_PLACEMENTS.get(svc.id)
+        await save_allocation(ServiceAllocation(
+            service_id=svc.id,
+            node_id=node_id,
+            enabled=bool(node_id) and svc.default_enabled,
+        ))
 
-            for svc in DEFAULT_CATALOG:
-                target_node = default_placements.get(svc.id, "node-ubuntu-1")
-                await db.execute("""
-                    INSERT INTO allocations (service_id, node_id, enabled, port_overrides, env_overrides, volume_overrides)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                """, (svc.id, target_node, 1 if svc.default_enabled else 0, "{}", "{}", "{}"))
-            await db.commit()
 
-    finally:
-        await db.close()
+# ---------------------------------------------------------------------------
+# Nodes
+# ---------------------------------------------------------------------------
+
+def _row_to_node(r: aiosqlite.Row) -> Node:
+    data = {k: r[k] for k in r.keys()}
+    for f in NODE_BOOL_FIELDS:
+        data[f] = bool(data[f])
+    data["notes"] = data.get("notes") or ""
+    return Node(**data)
+
 
 async def get_all_nodes() -> List[Node]:
-    db = await get_db()
-    try:
+    async with connect() as db:
         cursor = await db.execute("SELECT * FROM nodes ORDER BY name ASC")
-        rows = await cursor.fetchall()
-        result = []
-        for r in rows:
-            result.append(Node(
-                id=r["id"],
-                name=r["name"],
-                hostname=r["hostname"],
-                os_type=r["os_type"],
-                cpu_cores=r["cpu_cores"],
-                ram_gb=r["ram_gb"],
-                disk_gb=r["disk_gb"],
-                has_gpu=bool(r["has_gpu"]),
-                gpu_info=r["gpu_info"],
-                ssh_user=r["ssh_user"],
-                ssh_port=r["ssh_port"],
-                ssh_auth_type=r["ssh_auth_type"],
-                ssh_key_path=r["ssh_key_path"],
-                ssh_password=r["ssh_password"],
-                deploy_dir=r["deploy_dir"],
-                is_portainer_server=bool(r["is_portainer_server"]),
-                status=r["status"],
-                docker_version=r["docker_version"],
-                containers_running=r["containers_running"],
-                last_checked=r["last_checked"],
-                notes=r["notes"] or ""
-            ))
-        return result
-    finally:
-        await db.close()
+        return [_row_to_node(r) for r in await cursor.fetchall()]
+
 
 async def get_node_by_id(node_id: str) -> Optional[Node]:
-    db = await get_db()
-    try:
+    async with connect() as db:
         cursor = await db.execute("SELECT * FROM nodes WHERE id = ?", (node_id,))
         r = await cursor.fetchone()
-        if not r:
-            return None
-        return Node(
-            id=r["id"],
-            name=r["name"],
-            hostname=r["hostname"],
-            os_type=r["os_type"],
-            cpu_cores=r["cpu_cores"],
-            ram_gb=r["ram_gb"],
-            disk_gb=r["disk_gb"],
-            has_gpu=bool(r["has_gpu"]),
-            gpu_info=r["gpu_info"],
-            ssh_user=r["ssh_user"],
-            ssh_port=r["ssh_port"],
-            ssh_auth_type=r["ssh_auth_type"],
-            ssh_key_path=r["ssh_key_path"],
-            ssh_password=r["ssh_password"],
-            deploy_dir=r["deploy_dir"],
-            is_portainer_server=bool(r["is_portainer_server"]),
-            status=r["status"],
-            docker_version=r["docker_version"],
-            containers_running=r["containers_running"],
-            last_checked=r["last_checked"],
-            notes=r["notes"] or ""
-        )
-    finally:
-        await db.close()
+        return _row_to_node(r) if r else None
+
 
 async def save_node(node: Node) -> Node:
-    db = await get_db()
-    try:
-        await db.execute("""
-            INSERT INTO nodes (
-                id, name, hostname, os_type, cpu_cores, ram_gb, disk_gb,
-                has_gpu, gpu_info, ssh_user, ssh_port, ssh_auth_type,
-                ssh_key_path, ssh_password, deploy_dir, is_portainer_server,
-                status, docker_version, containers_running, last_checked, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name=excluded.name,
-                hostname=excluded.hostname,
-                os_type=excluded.os_type,
-                cpu_cores=excluded.cpu_cores,
-                ram_gb=excluded.ram_gb,
-                disk_gb=excluded.disk_gb,
-                has_gpu=excluded.has_gpu,
-                gpu_info=excluded.gpu_info,
-                ssh_user=excluded.ssh_user,
-                ssh_port=excluded.ssh_port,
-                ssh_auth_type=excluded.ssh_auth_type,
-                ssh_key_path=excluded.ssh_key_path,
-                ssh_password=excluded.ssh_password,
-                deploy_dir=excluded.deploy_dir,
-                is_portainer_server=excluded.is_portainer_server,
-                status=excluded.status,
-                docker_version=excluded.docker_version,
-                containers_running=excluded.containers_running,
-                last_checked=excluded.last_checked,
-                notes=excluded.notes
-        """, (
-            node.id, node.name, node.hostname, node.os_type, node.cpu_cores, node.ram_gb, node.disk_gb,
-            1 if node.has_gpu else 0, node.gpu_info, node.ssh_user, node.ssh_port, node.ssh_auth_type,
-            node.ssh_key_path, node.ssh_password, node.deploy_dir, 1 if node.is_portainer_server else 0,
-            node.status, node.docker_version, node.containers_running, node.last_checked, node.notes
-        ))
+    data = node.model_dump()
+    for f in NODE_BOOL_FIELDS:
+        data[f] = 1 if data[f] else 0
+    columns = list(NODE_COLUMNS.keys())
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{c}=excluded.{c}" for c in columns if c != "id")
+    async with connect() as db:
+        await db.execute(
+            f"INSERT INTO nodes ({', '.join(columns)}) VALUES ({placeholders}) "
+            f"ON CONFLICT(id) DO UPDATE SET {updates}",
+            [data[c] for c in columns],
+        )
         await db.commit()
-        return node
-    finally:
-        await db.close()
+    return node
+
 
 async def delete_node(node_id: str) -> bool:
-    db = await get_db()
-    try:
-        await db.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
+    async with connect() as db:
+        cursor = await db.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
         await db.execute("UPDATE allocations SET node_id = NULL WHERE node_id = ?", (node_id,))
         await db.commit()
-        return True
-    finally:
-        await db.close()
+        return cursor.rowcount > 0
 
-async def get_all_allocations() -> List[ServiceAllocation]:
-    db = await get_db()
-    try:
+
+# ---------------------------------------------------------------------------
+# Catalog (built-in + custom services)
+# ---------------------------------------------------------------------------
+
+async def get_custom_services() -> List[ServiceTemplate]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM custom_services ORDER BY id")
+        return [ServiceTemplate.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def load_catalog() -> List[ServiceTemplate]:
+    return merge_catalog(await get_custom_services())
+
+
+async def save_custom_service(template: ServiceTemplate) -> ServiceTemplate:
+    if template.id in BUILTIN_IDS:
+        raise ValueError(f"'{template.id}' is a built-in service id")
+    template.builtin = False
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO custom_services (id, data) VALUES (?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (template.id, template.model_dump_json()),
+        )
+        await db.commit()
+    return template
+
+
+async def delete_custom_service(service_id: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute("DELETE FROM custom_services WHERE id = ?", (service_id,))
+        await db.execute("DELETE FROM allocations WHERE service_id = ?", (service_id,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Allocations
+# ---------------------------------------------------------------------------
+
+async def get_all_allocations(catalog: Optional[Iterable[ServiceTemplate]] = None) -> List[ServiceAllocation]:
+    """Stored allocations. When a catalog is given, services without a stored
+    allocation are included as unplaced/disabled so every service has a row."""
+    async with connect() as db:
         cursor = await db.execute("SELECT * FROM allocations")
         rows = await cursor.fetchall()
-        result = []
-        for r in rows:
-            port_ov = json.loads(r["port_overrides"] or "{}")
-            # Convert string keys back to int
-            port_ov_int = {int(k): int(v) for k, v in port_ov.items()} if port_ov else {}
-            result.append(ServiceAllocation(
-                service_id=r["service_id"],
-                node_id=r["node_id"],
-                enabled=bool(r["enabled"]),
-                port_overrides=port_ov_int,
-                env_overrides=json.loads(r["env_overrides"] or "{}"),
-                volume_overrides=json.loads(r["volume_overrides"] or "{}")
-            ))
-        return result
-    finally:
-        await db.close()
 
-async def save_allocation(allocation: ServiceAllocation):
-    db = await get_db()
-    try:
+    result: Dict[str, ServiceAllocation] = {}
+    for r in rows:
+        port_ov = json.loads(r["port_overrides"] or "{}")
+        result[r["service_id"]] = ServiceAllocation(
+            service_id=r["service_id"],
+            node_id=r["node_id"],
+            enabled=bool(r["enabled"]),
+            port_overrides={int(k): int(v) for k, v in port_ov.items()},
+            env_overrides=json.loads(r["env_overrides"] or "{}"),
+            volume_overrides=json.loads(r["volume_overrides"] or "{}"),
+        )
+    if catalog is not None:
+        for svc in catalog:
+            result.setdefault(svc.id, ServiceAllocation(service_id=svc.id, node_id=None, enabled=False))
+    return list(result.values())
+
+
+async def save_allocation(allocation: ServiceAllocation) -> None:
+    async with connect() as db:
         await db.execute("""
             INSERT INTO allocations (service_id, node_id, enabled, port_overrides, env_overrides, volume_overrides)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -349,8 +331,99 @@ async def save_allocation(allocation: ServiceAllocation):
             1 if allocation.enabled else 0,
             json.dumps(allocation.port_overrides),
             json.dumps(allocation.env_overrides),
-            json.dumps(allocation.volume_overrides)
+            json.dumps(allocation.volume_overrides),
         ))
         await db.commit()
-    finally:
-        await db.close()
+
+
+# ---------------------------------------------------------------------------
+# Secrets (generated once, referenced from templates as {{secret:name}})
+# ---------------------------------------------------------------------------
+
+async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
+    wanted = sorted(set(names))
+    if not wanted:
+        return {}
+    async with connect() as db:
+        placeholders = ", ".join("?" for _ in wanted)
+        cursor = await db.execute(f"SELECT name, value FROM secrets WHERE name IN ({placeholders})", wanted)
+        found = {r["name"]: r["value"] for r in await cursor.fetchall()}
+        for name in wanted:
+            if name not in found:
+                found[name] = pysecrets.token_urlsafe(24)
+                await db.execute("INSERT INTO secrets (name, value) VALUES (?, ?)", (name, found[name]))
+        await db.commit()
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Deployment history
+# ---------------------------------------------------------------------------
+
+async def save_deployment_log(log: DeploymentLog) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO deployment_logs (id, node_id, created_at, status, action, log_output) VALUES (?, ?, ?, ?, ?, ?)",
+            (log.id, log.node_id, log.created_at, log.status, log.action, log.log_output),
+        )
+        await db.commit()
+
+
+async def list_deployment_logs(node_id: Optional[str] = None, limit: int = 20) -> List[DeploymentLog]:
+    query = "SELECT * FROM deployment_logs"
+    params: list = []
+    if node_id:
+        query += " WHERE node_id = ?"
+        params.append(node_id)
+    query += " ORDER BY created_at DESC LIMIT ?"
+    params.append(limit)
+    async with connect() as db:
+        cursor = await db.execute(query, params)
+        return [
+            DeploymentLog(
+                id=r["id"], node_id=r["node_id"], created_at=r["created_at"],
+                status=r["status"], action=r["action"], log_output=r["log_output"],
+            )
+            for r in await cursor.fetchall()
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Jobs
+# ---------------------------------------------------------------------------
+
+async def save_job(job: Job) -> Job:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO jobs (id, node_id, status, created_at, data) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET status=excluded.status, data=excluded.data",
+            (job.id, job.node_id, job.status, job.created_at, job.model_dump_json()),
+        )
+        await db.commit()
+    return job
+
+
+async def get_job(job_id: str) -> Optional[Job]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM jobs WHERE id = ?", (job_id,))
+        r = await cursor.fetchone()
+        return Job.model_validate_json(r["data"]) if r else None
+
+
+async def list_jobs(node_id: Optional[str] = None) -> List[Job]:
+    query = "SELECT data FROM jobs"
+    params: list = []
+    if node_id:
+        query += " WHERE node_id = ?"
+        params.append(node_id)
+    query += " ORDER BY created_at DESC"
+    async with connect() as db:
+        cursor = await db.execute(query, params)
+        return [Job.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def delete_job(job_id: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        await db.commit()
+        return cursor.rowcount > 0

@@ -1,59 +1,100 @@
-import os
+import logging
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 
 from app.config import settings
 from app.database import init_db
-from app.routers import nodes, services, planner, deploy
+from app.routers import deploy, fleet, jobs, llm, nodes, planner, services
+from app.services.docker_ops import DockerError
+from app.services.executor import ExecutorError
+from app.services.llm import LLMError
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: initialize database tables and seed defaults
     await init_db()
+    if not settings.api_token:
+        logging.getLogger("homeorch").warning(
+            "HOMEORCH_API_TOKEN is not set: anyone who can reach this port can control your containers. "
+            "Set a token unless HomeOrch is only reachable from a trusted network."
+        )
     yield
-    # Shutdown logic (if any)
 
-app = FastAPI(
-    title=settings.app_name,
-    version=settings.version,
-    lifespan=lifespan
-)
 
-# Enable CORS for local network and dev servers
+app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.cors_origins,
+    allow_credentials="*" not in settings.cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include API Routers
+
+@app.middleware("http")
+async def require_api_token(request: Request, call_next):
+    path = request.url.path
+    if settings.api_token and path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS":
+        auth = request.headers.get("authorization", "")
+        token = auth[7:] if auth.lower().startswith("bearer ") else request.query_params.get("token", "")
+        if not secrets.compare_digest(token.encode(), settings.api_token.encode()):
+            return JSONResponse(status_code=401, content={"detail": "Missing or invalid API token"})
+    return await call_next(request)
+
+
+@app.exception_handler(ExecutorError)
+async def executor_error_handler(_: Request, exc: ExecutorError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+
+@app.exception_handler(DockerError)
+async def docker_error_handler(_: Request, exc: DockerError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(LLMError)
+async def llm_error_handler(_: Request, exc: LLMError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+
 app.include_router(nodes.router)
+app.include_router(fleet.router)
 app.include_router(services.router)
 app.include_router(planner.router)
 app.include_router(deploy.router)
+app.include_router(jobs.router)
+app.include_router(llm.router)
+
 
 @app.get("/api/health")
 async def health_check():
     return {
         "status": "healthy",
         "app": settings.app_name,
-        "version": settings.version
+        "version": settings.version,
+        "auth_required": bool(settings.api_token),
     }
 
-# Mount static frontend if built
+
+# Serve the built frontend if present.
 frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if frontend_dist.exists() and (frontend_dist / "index.html").exists():
     app.mount("/assets", StaticFiles(directory=frontend_dist / "assets"), name="assets")
 
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
-        file_path = frontend_dist / full_path
-        if file_path.exists() and file_path.is_file():
+        if full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        file_path = (frontend_dist / full_path).resolve()
+        if file_path.is_file() and frontend_dist.resolve() in file_path.parents:
             return FileResponse(file_path)
         return FileResponse(frontend_dist / "index.html")

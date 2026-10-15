@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import {
   Box,
+  Bot,
+  FlaskConical,
+  Activity,
+  Plus,
+  Trash2,
   Tv,
   Layers,
   Sparkles,
@@ -12,30 +17,36 @@ import {
   Zap,
   HardDrive
 } from 'lucide-react';
-import { ServiceTemplate, ServiceAllocation } from '../types';
+import { ServiceTemplate, ServiceAllocation, ServiceCategory } from '../types';
+import { CATEGORY_LABELS } from '../categories';
+import { CustomServiceModal } from './CustomServiceModal';
 
 interface ServiceCatalogProps {
   catalog: ServiceTemplate[];
   allocations: ServiceAllocation[];
   onToggleService: (serviceId: string) => void;
+  onCreateCustomService: (svc: Partial<ServiceTemplate>) => Promise<void>;
+  onDeleteCustomService: (serviceId: string) => Promise<void>;
 }
+
 
 export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
   catalog,
   allocations,
   onToggleService,
+  onCreateCustomService,
+  onDeleteCustomService,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showCustomModal, setShowCustomModal] = useState(false);
 
+  const present = new Set(catalog.map((s) => s.category));
   const categories = [
     { id: 'all', label: 'All Catalog' },
-    { id: 'media', label: 'Media & Streaming' },
-    { id: 'arr', label: '*arr Automation' },
-    { id: 'ai', label: 'AI & Inference' },
-    { id: 'privacy', label: 'Privacy & Degoog' },
-    { id: 'database', label: 'Databases' },
-    { id: 'management', label: 'Management' },
+    ...(Object.keys(CATEGORY_LABELS) as ServiceCategory[])
+      .filter((c) => present.has(c))
+      .map((c) => ({ id: c, label: CATEGORY_LABELS[c] })),
   ];
 
   const filtered = catalog.filter((svc) => {
@@ -49,7 +60,7 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
 
   const isEnabled = (serviceId: string) => {
     const alloc = allocations.find((a) => a.service_id === serviceId);
-    return alloc ? alloc.enabled : true;
+    return alloc ? alloc.enabled : false;
   };
 
   const getCategoryIcon = (category: string) => {
@@ -60,6 +71,12 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
         return <Layers className="w-4 h-4 text-blue-400" />;
       case 'ai':
         return <Sparkles className="w-4 h-4 text-violet-400" />;
+      case 'llm':
+        return <Bot className="w-4 h-4 text-violet-400" />;
+      case 'ml':
+        return <FlaskConical className="w-4 h-4 text-amber-400" />;
+      case 'monitoring':
+        return <Activity className="w-4 h-4 text-emerald-400" />;
       case 'privacy':
         return <Search className="w-4 h-4 text-emerald-400" />;
       case 'database':
@@ -81,10 +98,18 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
             <span>Homelab Service Catalog</span>
           </h1>
           <p className="text-xs text-gray-400 mt-1">
-            Pre-configured production container definitions for media, privacy, AI, and infrastructure.
+            Container definitions for media, local LLMs, ML training, privacy and infrastructure — plus your own.
           </p>
         </div>
 
+        <div className="flex items-center gap-2">
+        <button
+          onClick={() => setShowCustomModal(true)}
+          className="flex items-center space-x-1.5 px-3 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-semibold whitespace-nowrap"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Add custom service</span>
+        </button>
         {/* Search */}
         <input
           type="text"
@@ -93,6 +118,7 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
           placeholder="Search services or images..."
           className="bg-dark-800 border border-dark-700 rounded-xl px-4 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500 w-full sm:w-64"
         />
+        </div>
       </div>
 
       {/* Category Pills */}
@@ -222,12 +248,37 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
                   <span />
                 )}
 
-                <span className="text-[10px] font-mono text-gray-500">id: {svc.id}</span>
+                <span className="flex items-center space-x-2">
+                  <span className="text-[10px] font-mono text-gray-500">id: {svc.id}</span>
+                  {!svc.builtin && (
+                    <button
+                      onClick={() => {
+                        if (confirm(`Delete custom service ${svc.name}? Deployed containers keep running until the next deploy.`)) {
+                          onDeleteCustomService(svc.id);
+                        }
+                      }}
+                      className="p-1 text-rose-400 hover:bg-rose-950/40 rounded"
+                      title="Delete custom service"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </span>
               </div>
             </div>
           );
         })}
       </div>
+      {showCustomModal && (
+        <CustomServiceModal
+          existingIds={new Set(catalog.map((c) => c.id))}
+          onClose={() => setShowCustomModal(false)}
+          onSave={async (svc) => {
+            await onCreateCustomService(svc);
+            setShowCustomModal(false);
+          }}
+        />
+      )}
     </div>
   );
 };
