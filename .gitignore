@@ -23,3 +23,13 @@ Thumbs.db
 
 # Local configuration (contains the API token)
 .env
+
+# Windows launcher data dir
+homeorch-data/
+homeorch-launch.log
+
+# Host agent runtime files
+host-agent/.venv/
+host-agent/logs/
+host-agent/state.json
+host-agent/agent.pid

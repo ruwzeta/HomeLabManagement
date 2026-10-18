@@ -15,6 +15,9 @@ import type {
   JobCreate,
   LLMEndpoint,
   LLMModel,
+  DevServersResponse,
+  DevServerProfile,
+  DevServerProfileInput,
 } from './types';
 
 const API_BASE = '/api';
@@ -171,6 +174,24 @@ export const api = {
   },
   getJobLogs: async (id: string, tail = 500) => (await apiFetch(`/jobs/${enc(id)}/logs?tail=${tail}`)).text(),
   followJobLogsPath: (id: string, tail = 500) => `/jobs/${enc(id)}/logs?tail=${tail}&follow=true`,
+
+  // Dev servers on the host machine (proxied to host-agent/agent.py)
+  getDevServers: (all = false) => json<DevServersResponse>(`/devservers?all=${all}`),
+  devServerAction: (pid: number, action: 'stop' | 'restart') =>
+    json<{ message: string; pid?: number }>(`/devservers/servers/${pid}/${action}`, { method: 'POST' }),
+  getDevServerLogs: async (pid: number, tail = 400) =>
+    (await apiFetch(`/devservers/servers/${pid}/logs?tail=${tail}`)).text(),
+  createDevProfile: (p: DevServerProfileInput) =>
+    json<DevServerProfile>('/devservers/profiles', { method: 'POST', body: JSON.stringify(p) }),
+  updateDevProfile: (id: string, p: DevServerProfileInput) =>
+    json<DevServerProfile>(`/devservers/profiles/${enc(id)}`, { method: 'PUT', body: JSON.stringify(p) }),
+  deleteDevProfile: async (id: string) => {
+    await apiFetch(`/devservers/profiles/${enc(id)}`, { method: 'DELETE' });
+  },
+  devProfileAction: (id: string, action: 'start' | 'stop') =>
+    json<{ message: string; pid?: number }>(`/devservers/profiles/${enc(id)}/${action}`, { method: 'POST' }),
+  getDevProfileLogs: async (id: string, tail = 400) =>
+    (await apiFetch(`/devservers/profiles/${enc(id)}/logs?tail=${tail}`)).text(),
 
   // Local LLMs
   getLLMEndpoints: () => json<LLMEndpoint[]>('/llm/endpoints'),

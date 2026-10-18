@@ -49,6 +49,12 @@ class Settings(BaseModel):
     local_hostname: str | None = os.environ.get("HOMEORCH_LOCAL_HOSTNAME") or None
     local_deploy_dir: str = os.environ.get("HOMEORCH_LOCAL_DEPLOY_DIR", "/opt/homelab")
 
+    # Host agent (host-agent/agent.py) that lists and manages dev servers running natively on
+    # the machine hosting this container. Docker Desktop exposes the host as host.docker.internal.
+    host_agent_url: str = os.environ.get("HOMEORCH_HOST_AGENT_URL", "http://host.docker.internal:8765").rstrip("/")
+    host_agent_token: str | None = (os.environ.get("HOMEORCH_HOST_AGENT_TOKEN")
+                                    or os.environ.get("HOMEORCH_API_TOKEN") or None)
+
     # Timeouts (seconds) for remote commands.
     command_timeout: int = int(os.environ.get("HOMEORCH_COMMAND_TIMEOUT", "30"))
     ssh_connect_timeout: int = int(os.environ.get("HOMEORCH_SSH_CONNECT_TIMEOUT", "8"))

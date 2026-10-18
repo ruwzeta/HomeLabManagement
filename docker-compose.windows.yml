@@ -1,0 +1,15 @@
+# Docker Desktop (Windows) overrides for docker-compose.yml.
+# Used automatically by start-homeorch.ps1:
+#   docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d --build
+services:
+  homeorch:
+    # Show the PC's name on the "This host" card instead of a container ID.
+    hostname: ${COMPUTERNAME:-homeorch}
+    volumes:
+      # Fresh database for your real network (keeps the demo DB in backend/data untouched).
+      - ./homeorch-data:/app/backend/data
+      # Windows has no $HOME by default; use your Windows profile's .ssh folder.
+      - ${USERPROFILE}/.ssh:/root/.ssh:ro
+    environment:
+      # Host agent (host-agent/agent.py) that powers the Dev Servers tab.
+      - HOMEORCH_HOST_AGENT_URL=http://host.docker.internal:${HOMEORCH_AGENT_PORT:-8765}

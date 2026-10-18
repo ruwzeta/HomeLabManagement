@@ -259,3 +259,67 @@ export interface LLMModel {
   parameter_size?: string | null;
   quantization?: string | null;
 }
+
+// --- Dev servers on the host (via host-agent/agent.py) ---------------------
+export interface HostAgentStatus {
+  reachable: boolean;
+  url: string;
+  error: string | null;
+  hostname?: string;
+  platform?: string;
+  version?: string;
+}
+
+export interface DevServerPort {
+  port: number;
+  addresses: string[];
+  local_only: boolean;
+}
+
+export type DevServerKind = 'dev' | 'wsl' | 'other' | 'docker' | 'system';
+
+export interface DevServer {
+  pid: number;
+  listener_pids: number[];
+  name: string;
+  process: string;
+  framework: string;
+  kind: DevServerKind;
+  ports: DevServerPort[];
+  command: string;
+  listener_command: string;
+  cwd: string | null;
+  project: string | null;
+  user: string | null;
+  started_at: number | null;
+  uptime_seconds: number | null;
+  cpu_percent: number;
+  memory_mb: number;
+  managed: boolean;
+  profile_id: string | null;
+  has_logs: boolean;
+  restartable: boolean;
+  stoppable: boolean;
+}
+
+export interface DevServerProfileInput {
+  name: string;
+  cwd: string;
+  command: string;
+  port: number | null;
+  env: Record<string, string>;
+}
+
+export interface DevServerProfile extends DevServerProfileInput {
+  id: string;
+  running: boolean;
+  pid: number | null;
+  managed: boolean;
+  port_in_use: boolean;
+}
+
+export interface DevServersResponse {
+  agent: HostAgentStatus;
+  servers: DevServer[];
+  profiles: DevServerProfile[];
+}

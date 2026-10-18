@@ -7,6 +7,7 @@ import { ServiceCatalog } from './components/ServiceCatalog';
 import { DeployManager } from './components/DeployManager';
 import { ContainerManager } from './components/ContainerManager';
 import { AILab } from './components/AILab';
+import { DevServers } from './components/DevServers';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
@@ -19,7 +20,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'ai' | 'catalog' | 'deploy';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'ai' | 'catalog' | 'deploy';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -251,6 +252,8 @@ export function App() {
         )}
 
         {activeTab === 'containers' && <ContainerManager nodes={nodes} initialNodeId={containersNodeId} />}
+
+        {activeTab === 'devservers' && <DevServers />}
 
         {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
 
