@@ -310,3 +310,23 @@ class LLMModel(BaseModel):
 
 class ModelPullRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+
+
+# ---------------------------------------------------------------------------
+# Home Assistant (HAOS VM on a node)
+# ---------------------------------------------------------------------------
+
+class HomeAssistantConfig(BaseModel):
+    node_id: Optional[str] = None
+    vm_name: str = Field(default="haos", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    url: str = Field(default="", pattern=r"^(https?://[^\s/?#]+/?)?$", description="e.g. http://10.0.0.178")
+    # Long-lived access token (HA profile -> Security). Write-only: never returned by the API.
+    token: Optional[str] = None
+
+
+class HomeAssistantConfigPublic(HomeAssistantConfig):
+    has_token: bool = False
+
+    @classmethod
+    def from_config(cls, cfg: HomeAssistantConfig) -> "HomeAssistantConfigPublic":
+        return cls(**{**cfg.model_dump(), "token": None}, has_token=bool(cfg.token))

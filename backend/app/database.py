@@ -170,6 +170,12 @@ async def init_db() -> None:
                 value TEXT NOT NULL
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+        """)
         await db.commit()
 
         cursor = await db.execute("SELECT COUNT(*) AS count FROM nodes")
@@ -387,6 +393,26 @@ async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
                 await db.execute("INSERT INTO secrets (name, value) VALUES (?, ?)", (name, found[name]))
         await db.commit()
     return found
+
+
+# ---------------------------------------------------------------------------
+# App settings (JSON documents by key, e.g. the Home Assistant connection)
+# ---------------------------------------------------------------------------
+
+async def get_setting(key: str) -> Optional[str]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM app_settings WHERE key = ?", (key,))
+        r = await cursor.fetchone()
+        return r["data"] if r else None
+
+
+async def save_setting(key: str, data: str) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO app_settings (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data=excluded.data",
+            (key, data),
+        )
+        await db.commit()
 
 
 # ---------------------------------------------------------------------------
