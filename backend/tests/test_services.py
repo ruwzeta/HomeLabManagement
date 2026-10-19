@@ -76,6 +76,19 @@ def test_literal_dollar_is_escaped():
     assert "POSTGRES_USER=us$$er" in _services(compose)["postgresql"]["environment"]
 
 
+def test_govee2mqtt_shares_the_mosquitto_password():
+    ctx = _ctx({"mosquitto": "core", "govee2mqtt": "core"}, secrets={"mqtt_password": "pw"})
+    compose, env, warnings = generate_node_compose(CORE, ctx)
+    services = _services(compose)
+    assert "GOVEE_MQTT_HOST=mosquitto" in services["govee2mqtt"]["environment"]
+    assert "GOVEE_MQTT_PORT=1883" in services["govee2mqtt"]["environment"]
+    assert "GOVEE_MQTT_PASSWORD=${SECRET_MQTT_PASSWORD}" in services["govee2mqtt"]["environment"]
+    assert "MQTT_PASSWORD=${SECRET_MQTT_PASSWORD}" in services["mosquitto"]["environment"]
+    # The shell must see $MQTT_PASSWORD, not compose interpolation.
+    assert '"$$MQTT_PASSWORD"' in services["mosquitto"]["command"][2]
+    assert env.count("SECRET_MQTT_PASSWORD=pw") == 1 and warnings == []
+
+
 def test_unresolved_link_warns():
     ctx = _ctx({"open-webui": "core"}, secrets={"open_webui_secret": "x"})
     _, _, warnings = generate_node_compose(CORE, ctx)

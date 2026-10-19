@@ -541,6 +541,64 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         docs_url="https://docs.portainer.io/admin/environments/add/agent",
         default_enabled=True,
     ),
+
+    # --- HOME AUTOMATION ---
+    ServiceTemplate(
+        id="mosquitto",
+        name="Mosquitto",
+        category="home",
+        description="MQTT broker for Home Assistant and bridges like govee2mqtt. Login: user 'homeorch', password = the mqtt_password secret.",
+        image="eclipse-mosquitto:2",
+        default_ports=[PortMapping(host=1883, container=1883, protocol="tcp")],
+        min_ram_mb=64,
+        min_cpu_cores=0.25,
+        storage_requirements=[
+            VolumeMapping(host_path="./mosquitto/data", container_path="/mosquitto/data", mode="rw"),
+        ],
+        env_variables={"MQTT_PASSWORD": "{{secret:mqtt_password}}"},
+        # Without a config the image only listens on localhost, so write one with password auth on start.
+        command=[
+            "sh", "-c",
+            'mosquitto_passwd -b -c /mosquitto/data/passwd homeorch "$MQTT_PASSWORD"'
+            " && printf 'listener 1883\\npassword_file /mosquitto/data/passwd\\npersistence true\\n"
+            "persistence_location /mosquitto/data/\\n' > /mosquitto/data/mosquitto.conf"
+            " && chown -R mosquitto:mosquitto /mosquitto/data && chmod 0700 /mosquitto/data/passwd"
+            " && exec mosquitto -c /mosquitto/data/mosquitto.conf",
+        ],
+        dependencies=[],
+        docs_url="https://mosquitto.org/documentation/",
+        default_enabled=False,
+        always_on=True,
+    ),
+    ServiceTemplate(
+        id="govee2mqtt",
+        name="govee2mqtt",
+        category="home",
+        description="Bridges Govee lights and sensors to Home Assistant over MQTT (LAN, Govee IoT cloud or Platform API). Fill in GOVEE_EMAIL, GOVEE_PASSWORD and GOVEE_API_KEY.",
+        image="ghcr.io/wez/govee2mqtt:latest",
+        default_ports=[PortMapping(host=8056, container=8056, protocol="tcp")],
+        min_ram_mb=128,
+        min_cpu_cores=0.25,
+        storage_requirements=[
+            VolumeMapping(host_path="./govee2mqtt/data", container_path="/data", mode="rw"),
+        ],
+        env_variables={
+            "GOVEE_EMAIL": "",
+            "GOVEE_PASSWORD": "",
+            "GOVEE_API_KEY": "",
+            "GOVEE_MQTT_HOST": "{{service:mosquitto:host}}",
+            "GOVEE_MQTT_PORT": "{{service:mosquitto:port}}",
+            "GOVEE_MQTT_USER": "homeorch",
+            "GOVEE_MQTT_PASSWORD": "{{secret:mqtt_password}}",
+            "GOVEE_CACHE_DIR": "/data",
+            "GOVEE_TEMPERATURE_SCALE": "C",
+            "TZ": "Etc/UTC",
+        },
+        dependencies=["mosquitto"],
+        docs_url="https://github.com/wez/govee2mqtt/blob/main/docs/DOCKER.md",
+        default_enabled=False,
+        always_on=True,
+    ),
 ]
 
 BUILTIN_IDS = {t.id for t in DEFAULT_CATALOG}

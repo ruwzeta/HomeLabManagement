@@ -11,5 +11,6 @@ export const CATEGORY_LABELS: Record<ServiceCategory, string> = {
   monitoring: 'Monitoring',
   management: 'Management',
   proxy: 'Proxy',
+  home: 'Home Automation',
   custom: 'Custom',
 };

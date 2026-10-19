@@ -142,7 +142,7 @@ export const CustomServiceModal: React.FC<CustomServiceModalProps> = ({ existing
               onChange={(e) => setForm({ ...form, category: e.target.value as ServiceCategory })}
               className={inputCls}
             >
-              {['custom', 'llm', 'ai', 'ml', 'media', 'arr', 'privacy', 'database', 'monitoring', 'management', 'proxy'].map((c) => (
+              {['custom', 'llm', 'ai', 'ml', 'media', 'arr', 'privacy', 'database', 'monitoring', 'management', 'proxy', 'home'].map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>

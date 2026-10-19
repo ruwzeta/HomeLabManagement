@@ -65,6 +65,18 @@ async def vm_action(action: str):
     return {"message": output or f"Sent {action} to {cfg.vm_name}"}
 
 
+@router.get("/usb")
+async def list_usb():
+    cfg = await _config()
+    return {"devices": await asyncio.to_thread(ha.usb_devices, await _node(cfg), cfg.vm_name)}
+
+
+@router.post("/usb/{usb_id}/{action}")
+async def usb_action(usb_id: str, action: str):
+    cfg = await _config()
+    return {"message": await asyncio.to_thread(ha.usb_action, await _node(cfg), cfg.vm_name, usb_id, action)}
+
+
 @router.post("/updates/{entity_id}/install")
 async def install_update(entity_id: str):
     return {"message": await ha.install_update(await _config(), entity_id)}

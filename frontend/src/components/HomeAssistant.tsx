@@ -15,9 +15,10 @@ import {
   X,
   Cpu,
   MemoryStick,
+  Usb,
 } from 'lucide-react';
 import { api } from '../api';
-import type { HomeAssistantConfig, HomeAssistantStatus, HomeAssistantVmAction, Node } from '../types';
+import type { HomeAssistantConfig, HomeAssistantStatus, HomeAssistantUsbDevice, HomeAssistantVmAction, Node } from '../types';
 
 const REFRESH_MS = 15000;
 
@@ -265,9 +266,86 @@ export const HomeAssistant: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
               )}
             </div>
           </section>
+
+          <UsbCard busy={busy} run={run} />
         </div>
       )}
     </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+
+const UsbCard: React.FC<{
+  busy: string | null;
+  run: (key: string, fn: () => Promise<{ message?: string }>, confirmText?: string) => Promise<void>;
+}> = ({ busy, run }) => {
+  const [devices, setDevices] = useState<HomeAssistantUsbDevice[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  // Loaded on demand rather than on the 15 s refresh: it is two SSH commands.
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setDevices((await api.getHomeAssistantUsb()).devices);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const toggle = (d: HomeAssistantUsbDevice) => {
+    const action = d.attached ? 'detach' : 'attach';
+    run(
+      `usb:${d.id}`,
+      async () => {
+        const res = await api.homeAssistantUsbAction(d.id, action);
+        await load();
+        return res;
+      },
+      d.attached
+        ? `Detach ${d.name || d.id} from the VM? Home Assistant loses access to it.`
+        : `Pass ${d.name || d.id} through to the VM? The node itself can no longer use it.`
+    );
+  };
+
+  return (
+    <section className={`${card} lg:col-span-2`}>
+      <div className={cardHeader}>
+        <h2 className={cardTitle}>USB passthrough</h2>
+        <button onClick={load} disabled={loading} className={btnNeutral}>
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Rescan
+        </button>
+      </div>
+      <div className="p-5 space-y-3">
+        <p className="text-xs text-gray-500">
+          Pass a Bluetooth dongle through so Home Assistant's Govee Bluetooth integration can read sensors like the H5179. Devices stay
+          attached across VM restarts.
+        </p>
+        {error && <p className="text-sm text-amber-300">{error}</p>}
+        {devices?.length === 0 && <p className="text-sm text-gray-400">No USB devices found on the node.</p>}
+        {devices?.map((d) => (
+          <div key={d.id} className="flex items-center gap-3 p-3 rounded-xl bg-dark-900 border border-dark-700">
+            <Usb className={`w-4 h-4 flex-shrink-0 ${d.attached ? 'text-cyan-400' : 'text-gray-500'}`} />
+            <div className="flex-1 min-w-0">
+              <div className="text-sm text-gray-200 truncate">{d.name || 'Unknown device'}</div>
+              <div className="text-xs text-gray-500 font-mono">{d.id}</div>
+            </div>
+            <button disabled={!!busy} onClick={() => toggle(d)} className={d.attached ? btnNeutral : btnPrimary}>
+              {busy === `usb:${d.id}` && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {d.attached ? 'Detach' : 'Attach to VM'}
+            </button>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 };
 

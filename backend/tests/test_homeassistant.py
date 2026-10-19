@@ -121,6 +121,37 @@ def test_vm_actions(client, configured, fake_executor):
     assert len(fake.commands) == 2
 
 
+LSUSB = """Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 001 Device 003: ID 8087:0029 Intel Corp. AX200 Bluetooth
+Bus 002 Device 002: ID 0BDA:8771 Realtek Semiconductor Corp. Bluetooth Radio
+"""
+DOMXML = """<domain type='kvm'><name>haos</name><devices>
+<hostdev mode='subsystem' type='usb' managed='yes'><source><vendor id='0x0bda'/><product id='0x8771'/></source></hostdev>
+<hostdev mode='subsystem' type='pci' managed='yes'><source><address domain='0x0000' bus='0x01' slot='0x00' function='0x0'/></source></hostdev>
+</devices></domain>"""
+
+
+def test_usb_list_marks_attached_devices(client, configured, fake_executor):
+    fake_executor([(r"^lsusb$", ex.CommandResult(0, LSUSB, "")),
+                   (r"dumpxml haos$", ex.CommandResult(0, DOMXML, ""))])
+    assert client.get("/api/homeassistant/usb").json()["devices"] == [
+        {"id": "8087:0029", "name": "Intel Corp. AX200 Bluetooth", "attached": False},
+        {"id": "0bda:8771", "name": "Realtek Semiconductor Corp. Bluetooth Radio", "attached": True},
+    ]
+
+
+def test_usb_attach_and_validation(client, configured, fake_executor):
+    fake = fake_executor([])
+    res = client.post("/api/homeassistant/usb/8087:0029/attach")
+    assert res.status_code == 200 and "Attached" in res.json()["message"]
+    cmd = fake.commands[-1]
+    assert "virsh -c qemu:///system attach-device haos /dev/stdin --persistent" in cmd
+    assert '<vendor id="0x8087"/><product id="0x0029"/>' in cmd
+    assert client.post("/api/homeassistant/usb/8087:0029;reboot/attach").status_code in (400, 404)
+    assert client.post("/api/homeassistant/usb/8087:0029/undefine").status_code == 400
+    assert len(fake.commands) == 1
+
+
 def test_install_update_asks_for_backup_and_treats_timeout_as_started(client, configured, hass):
     hass.mode["slow"] = True
     res = client.post("/api/homeassistant/updates/update.home_assistant_core_update/install")

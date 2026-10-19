@@ -23,6 +23,7 @@ export type ServiceCategory =
   | 'management'
   | 'proxy'
   | 'monitoring'
+  | 'home'
   | 'custom';
 
 export interface Node {
@@ -346,6 +347,12 @@ export interface HomeAssistantConfig {
 }
 
 export type HomeAssistantVmAction = 'start' | 'shutdown' | 'reboot' | 'destroy';
+
+export interface HomeAssistantUsbDevice {
+  id: string; // vendor:product
+  name: string;
+  attached: boolean;
+}
 
 export interface HomeAssistantUpdate {
   entity_id: string;
