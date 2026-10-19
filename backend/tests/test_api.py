@@ -242,6 +242,65 @@ def test_llm_endpoints(demo_client):
     assert demo_client.get("/api/llm/nope/models").status_code == 404
 
 
+@pytest.fixture
+def fake_llama(monkeypatch):
+    """Routes httpx.AsyncClient to an in-memory llama.cpp router; returns the request log."""
+    import httpx
+
+    requests = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append((req.method, req.url.path, req.url.params.get("model"), json.loads(req.content or "null")))
+        if req.url.path == "/models" and req.method == "GET":
+            return httpx.Response(200, json={"data": [
+                {"id": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", "status": {"value": "loaded"}},
+            ]})
+        if req.url.path == "/models/sse":
+            events = [
+                {"model": "other/model:Q8_0", "event": "download_progress", "data": {"u": {"done": 1, "total": 1}}},
+                {"model": "unsloth/Qwen3-8B-GGUF:Q4_K_M", "event": "download_progress",
+                 "data": {"a": {"done": 512, "total": 1024}, "b": {"done": 0, "total": 1024}}},
+                {"model": "unsloth/Qwen3-8B-GGUF:Q4_K_M", "event": "download_finished"},
+            ]
+            return httpx.Response(200, content="".join(f"data: {json.dumps(e)}\n\n" for e in events).encode())
+        if req.url.path == "/models/load" and b"missing" in req.content:
+            return httpx.Response(400, json={"error": {"code": 400, "message": "model not found"}})
+        return httpx.Response(200, json={"success": True})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return requests
+
+
+def test_external_llamacpp_endpoint(client, fake_llama):
+    assert client.post("/api/llm/external", json={"name": "x", "base_url": "http://h:1/v1"}).status_code == 422
+    ep = client.post("/api/llm/external", json={"name": "desktop", "base_url": "http://192.168.1.50:8080/"}).json()
+    assert ep["external"] and ep["api_kind"] == "llamacpp" and ep["base_url"] == "http://192.168.1.50:8080"
+    assert ep["node_name"] == "192.168.1.50"
+    sid = ep["service_id"]
+    assert any(e["service_id"] == sid for e in client.get("/api/llm/endpoints").json())
+
+    models = client.get(f"/api/llm/{sid}/models").json()
+    assert models == [{**models[0], "name": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
+                       "quantization": "Q4_K_M", "status": "loaded"}]
+
+    assert client.post(f"/api/llm/{sid}/models/unload", json={"name": models[0]["name"]}).status_code == 200
+    bad = client.post(f"/api/llm/{sid}/models/load", json={"name": "missing"})
+    assert bad.status_code == 502 and "model not found" in bad.json()["detail"]
+
+    log = client.post(f"/api/llm/{sid}/models/pull", json={"name": "unsloth/Qwen3-8B-GGUF"}).text
+    assert "downloading 25% of 0.00 GB" in log and "[SUCCESS]" in log and "100%" not in log
+    already = client.post(f"/api/llm/{sid}/models/pull", json={"name": "ggml-org/gemma-3-4b-it-GGUF"}).text
+    assert "already downloaded" in already
+
+    assert client.delete(f"/api/llm/{sid}/models/unsloth/Qwen3-8B-GGUF:Q4_K_M").status_code == 200
+    assert ("DELETE", "/models", "unsloth/Qwen3-8B-GGUF:Q4_K_M", None) in fake_llama
+    assert ("POST", "/models", None, {"model": "unsloth/Qwen3-8B-GGUF"}) in fake_llama
+
+    assert client.delete(f"/api/llm/external/{sid}").status_code == 200
+    assert client.get(f"/api/llm/{sid}/models").status_code == 404
+
+
 @pytest.mark.skipif(not (frontend_dist / "index.html").exists(), reason="frontend not built")
 def test_frontend_serving(client):
     res = client.get("/")

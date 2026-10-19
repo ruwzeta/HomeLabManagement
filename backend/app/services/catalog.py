@@ -249,6 +249,39 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         default_enabled=False,
         api_kind="openai",
     ),
+    ServiceTemplate(
+        id="llama-cpp",
+        name="llama.cpp Server (router)",
+        category="llm",
+        description="llama-server in router mode: serves every GGUF in its models folder and cache, loading and unloading them on demand behind one OpenAI-compatible API. Pull, load and unload models from the AI Lab tab. The CUDA / ROCm / Intel SYCL / CPU image is picked from the node's GPU.",
+        image="ghcr.io/ggml-org/llama.cpp:server",
+        gpu_images={
+            "nvidia": "ghcr.io/ggml-org/llama.cpp:server-cuda",
+            "amd": "ghcr.io/ggml-org/llama.cpp:server-rocm",
+            "intel": "ghcr.io/ggml-org/llama.cpp:server-intel",
+        },
+        default_ports=[PortMapping(host=8090, container=8080, protocol="tcp")],
+        min_ram_mb=8192,
+        min_cpu_cores=4.0,
+        preferred_gpu_type="any",
+        gpu_count=-1,
+        storage_requirements=[
+            VolumeMapping(host_path="./llama-cpp/models", container_path="/models", mode="rw"),
+            VolumeMapping(host_path="./llama-cpp/cache", container_path="/cache", mode="rw"),
+        ],
+        # llama-server reads LLAMA_ARG_* like its CLI flags; env keeps them overridable per allocation.
+        env_variables={
+            "LLAMA_ARG_HOST": "0.0.0.0",
+            "LLAMA_ARG_PORT": "8080",
+            "LLAMA_ARG_MODELS_DIR": "/models",
+            "LLAMA_ARG_MODELS_MAX": "1",
+            "LLAMA_CACHE": "/cache",
+        },
+        dependencies=[],
+        docs_url="https://github.com/ggml-org/llama.cpp/tree/master/tools/server",
+        default_enabled=False,
+        api_kind="llamacpp",
+    ),
 
     # --- AI APPS & SEARCH ---
     ServiceTemplate(

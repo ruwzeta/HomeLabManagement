@@ -79,6 +79,8 @@ GPU passthrough is derived from the node's vendor:
 | Intel | `/dev/dri` |
 | AMD | `/dev/dri` + `/dev/kfd` |
 
+A template's `gpu_images` swaps the image when the GPU is passed through, e.g. llama.cpp uses `server-cuda`, `server-rocm` or `server-intel`, and falls back to the CPU `server` image.
+
 ## 5. API surface
 
 | Prefix | Purpose |
@@ -89,7 +91,7 @@ GPU passthrough is derived from the node's vendor:
 | `/api/planner` | `validate`, `auto-optimize`, `apply-recommendations` |
 | `/api/deploy` | `preview`, `execute/{node}/stream`, `stop/{node}/stream`, `history`, `export-all` |
 | `/api/jobs` | Launch, list (status refreshed), logs / follow, cancel, delete |
-| `/api/llm` | Endpoints, models, loaded models, pull (streamed), delete |
+| `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 
 When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. A `?token=` query parameter is also accepted for download links.
 

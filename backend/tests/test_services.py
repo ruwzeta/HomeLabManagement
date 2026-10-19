@@ -102,6 +102,18 @@ def test_vllm_command_and_ipc():
     assert "--model" in vllm["command"]
 
 
+def test_llama_cpp_image_follows_node_gpu():
+    amd = _node("amd", hostname="10.0.0.20", has_gpu=True, gpu_vendor="amd", gpu_count=1)
+    nodes = (GPU, MEDIA, CORE, amd)
+    expected = [(GPU, "server-cuda"), (MEDIA, "server-intel"), (amd, "server-rocm"), (CORE, "server")]
+    for node, tag in expected:
+        svc = _services(generate_node_compose(node, _ctx({"llama-cpp": node.id}, nodes=nodes))[0])["llama-cpp"]
+        assert svc["image"] == f"ghcr.io/ggml-org/llama.cpp:{tag}", node.id
+        assert "LLAMA_ARG_MODELS_DIR=/models" in svc["environment"]
+    cpu = _services(generate_node_compose(CORE, _ctx({"llama-cpp": "core"}))[0])["llama-cpp"]
+    assert "deploy" not in cpu and "devices" not in cpu
+
+
 def test_planner_places_by_hardware():
     nodes = [GPU, MEDIA, CORE, WSL]
     catalog = get_builtin_catalog()
