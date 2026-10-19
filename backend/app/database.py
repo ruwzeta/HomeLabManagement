@@ -10,7 +10,7 @@ from typing import AsyncIterator, Dict, Iterable, List, Optional
 import aiosqlite
 
 from app.config import settings
-from app.models import DeploymentLog, Job, Node, ServiceAllocation, ServiceTemplate
+from app.models import DeploymentLog, Job, LLMEndpoint, Node, ServiceAllocation, ServiceTemplate
 from app.services.catalog import BUILTIN_IDS, merge_catalog
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,12 @@ async def init_db() -> None:
                 node_id TEXT NOT NULL,
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS llm_endpoints (
+                service_id TEXT PRIMARY KEY,
                 data TEXT NOT NULL
             )
         """)
@@ -340,6 +346,33 @@ async def save_allocation(allocation: ServiceAllocation) -> None:
             json.dumps(allocation.volume_overrides),
         ))
         await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# External LLM endpoints (servers HomeOrch did not deploy)
+# ---------------------------------------------------------------------------
+
+async def list_external_endpoints() -> List[LLMEndpoint]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM llm_endpoints ORDER BY service_id")
+        return [LLMEndpoint.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def save_external_endpoint(endpoint: LLMEndpoint) -> LLMEndpoint:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO llm_endpoints (service_id, data) VALUES (?, ?)",
+            (endpoint.service_id, endpoint.model_dump_json()),
+        )
+        await db.commit()
+    return endpoint
+
+
+async def delete_external_endpoint(service_id: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute("DELETE FROM llm_endpoints WHERE service_id = ?", (service_id,))
+        await db.commit()
+        return cursor.rowcount > 0
 
 
 # ---------------------------------------------------------------------------

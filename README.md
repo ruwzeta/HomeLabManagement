@@ -15,7 +15,7 @@ It is agentless: nodes are reached over **SSH**, and the machine running HomeOrc
 - **🔗 Automatic service linking** — templates reference each other (`{{service:ollama:url}}`, `{{service:postgresql:host}}`); services on the same node talk over the compose network, cross-node links use node IP + host port.
 - **🔐 Generated secrets** — `{{secret:postgres_password}}` creates a random value once, writes it to the node's `.env` (mode 600) and keeps it out of the compose YAML.
 - **🤖 AI Lab**
-  - **Local LLMs**: list models on deployed Ollama / OpenAI-compatible servers, **pull models with live progress**, delete models, see which are loaded.
+  - **Local LLMs**: list models on deployed Ollama / llama.cpp / OpenAI-compatible servers, **pull models with live progress** (Ollama library or Hugging Face GGUF repos), delete models, see which are loaded, and **load / unload** llama.cpp models. Servers HomeOrch did not deploy (e.g. a native `llama-server.exe` on Windows) can be registered by URL from the AI Lab.
   - **Training & batch jobs**: launch one-off GPU containers (`--gpus all`, specific devices, shm size, host IPC), track status/exit codes, follow logs, cancel. Relative volumes live under the node's deploy dir so datasets and checkpoints persist.
 - **🏠 Home Assistant** — manage a Home Assistant OS VM running under libvirt on one of your nodes: power (start / shut down / reboot / force off over SSH with `virsh`; the SSH user must be in the `libvirt` group), HA version, pending Core / OS / Supervisor / add-on updates with one-click install, and full backups (needs a long-lived access token, stored server-side and never returned by the API).
 - **📚 Catalog + custom services** — built-ins for media, *arr, local LLMs, ML, databases, privacy and monitoring, plus **your own containers** added from the UI.
@@ -26,7 +26,7 @@ It is agentless: nodes are reached over **SSH**, and the machine running HomeOrc
 
 | Category | Services |
 | :-- | :-- |
-| Local LLMs | **Ollama** (GPU), **Open WebUI**, **vLLM** (OpenAI API, NVIDIA required) |
+| Local LLMs | **Ollama** (GPU), **llama.cpp server** (router mode; CUDA / ROCm / Intel SYCL / CPU image picked per node), **Open WebUI**, **vLLM** (OpenAI API, NVIDIA required) |
 | AI apps / RAG | LightRAG (wired to Ollama + PostgreSQL), SearXNG |
 | ML training | **JupyterLab** (PyTorch + CUDA), **MLflow** tracking server |
 | Databases | PostgreSQL 16 + pgvector, **Qdrant** vector DB |

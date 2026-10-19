@@ -13,8 +13,18 @@ import {
   Radio,
   AlertCircle,
   Zap,
+  Plus,
 } from 'lucide-react';
-import { Node, Job, JobCreate, LLMEndpoint, LLMModel, VolumeMapping } from '../types';
+import {
+  Node,
+  Job,
+  JobCreate,
+  LLMApiKind,
+  LLMEndpoint,
+  LLMModel,
+  ExternalLLMEndpointInput,
+  VolumeMapping,
+} from '../types';
 import { api, streamText } from '../api';
 
 interface AILabProps {
@@ -22,7 +32,23 @@ interface AILabProps {
   onNavigateToPlanner: () => void;
 }
 
-const SUGGESTED_MODELS = ['llama3.2:3b', 'qwen2.5:7b', 'gemma3:12b', 'deepseek-r1:8b', 'mistral:7b', 'nomic-embed-text'];
+const SUGGESTED_MODELS: Partial<Record<LLMApiKind, string[]>> = {
+  ollama: ['llama3.2:3b', 'qwen2.5:7b', 'gemma3:12b', 'deepseek-r1:8b', 'mistral:7b', 'nomic-embed-text'],
+  llamacpp: [
+    'ggml-org/gemma-3-4b-it-GGUF:Q4_K_M',
+    'unsloth/Qwen3-8B-GGUF:Q4_K_M',
+    'bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M',
+    'ggml-org/gpt-oss-20b-GGUF',
+  ],
+};
+
+const PULL_PLACEHOLDER: Partial<Record<LLMApiKind, string>> = {
+  ollama: 'Model to pull, e.g. qwen2.5:7b',
+  llamacpp: 'Hugging Face GGUF repo[:quant], e.g. unsloth/Qwen3-8B-GGUF:Q4_K_M',
+};
+
+// llama.cpp router model states that hold (or are about to hold) memory.
+const isUp = (status?: string | null) => status === 'loaded' || status === 'loading' || status === 'sleeping';
 
 const formatBytes = (n?: number | null) => {
   if (!n) return '-';
@@ -37,6 +63,68 @@ const inputCls =
 // Local LLMs
 // ---------------------------------------------------------------------------
 
+const ExternalEndpointForm: React.FC<{ onAdded: (ep: LLMEndpoint) => void }> = ({ onAdded }) => {
+  const [form, setForm] = useState<ExternalLLMEndpointInput>({
+    name: 'llama-server',
+    base_url: 'http://host.docker.internal:8080',
+    api_kind: 'llamacpp',
+  });
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    setError(null);
+    try {
+      onAdded(await api.registerLLMEndpoint({ ...form, name: form.name.trim(), base_url: form.base_url.trim() }));
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  return (
+    <div className="p-3 rounded-xl bg-dark-900 border border-dark-700 space-y-2">
+      <div className="text-xs font-semibold text-white">Register an existing server</div>
+      <p className="text-[11px] text-gray-500">
+        For a server HomeOrch did not deploy, e.g. a native llama-server on Windows. Start llama-server without{' '}
+        <span className="font-mono">-m</span> (router mode) to pull, load and unload its models here.
+      </p>
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_2fr_auto_auto] gap-2">
+        <input
+          value={form.name}
+          onChange={(e) => setForm({ ...form, name: e.target.value })}
+          placeholder="Name"
+          aria-label="Server name"
+          className={inputCls}
+        />
+        <input
+          value={form.base_url}
+          onChange={(e) => setForm({ ...form, base_url: e.target.value })}
+          placeholder="http://192.168.1.20:8080"
+          aria-label="Server URL"
+          className={inputCls}
+        />
+        <select
+          value={form.api_kind}
+          onChange={(e) => setForm({ ...form, api_kind: e.target.value as LLMApiKind })}
+          aria-label="API type"
+          className="bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-xs text-white"
+        >
+          <option value="llamacpp">llama.cpp</option>
+          <option value="ollama">Ollama</option>
+          <option value="openai">OpenAI-compatible</option>
+        </select>
+        <button
+          onClick={submit}
+          disabled={!form.name.trim() || !form.base_url.trim()}
+          className="px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+        >
+          Add
+        </button>
+      </div>
+      {error && <div className="text-[11px] text-rose-400">{error}</div>}
+    </div>
+  );
+};
+
 const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToPlanner }) => {
   const [endpoints, setEndpoints] = useState<LLMEndpoint[]>([]);
   const [selected, setSelected] = useState<string>('');
@@ -47,37 +135,85 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
   const [pullName, setPullName] = useState('');
   const [pullLog, setPullLog] = useState('');
   const [pulling, setPulling] = useState(false);
+  const [showRegister, setShowRegister] = useState(false);
 
   const endpoint = endpoints.find((e) => e.service_id === selected);
+  const kind = endpoint?.api_kind;
+  const canPull = kind === 'ollama' || kind === 'llamacpp';
 
-  useEffect(() => {
-    api
-      .getLLMEndpoints()
-      .then((eps) => {
-        setEndpoints(eps);
-        if (eps.length) setSelected((prev) => prev || eps[0].service_id);
-      })
-      .catch((e) => setError(e.message));
+  const loadEndpoints = useCallback(async () => {
+    try {
+      const eps = await api.getLLMEndpoints();
+      setEndpoints(eps);
+      setSelected((prev) => (eps.some((e) => e.service_id === prev) ? prev : eps[0]?.service_id || ''));
+    } catch (e: any) {
+      setError(e.message);
+    }
   }, []);
 
+  useEffect(() => {
+    loadEndpoints();
+  }, [loadEndpoints]);
+
+  const onEndpointAdded = (ep: LLMEndpoint) => {
+    setShowRegister(false);
+    setSelected(ep.service_id);
+    loadEndpoints();
+  };
+
+  const removeEndpoint = async () => {
+    if (!endpoint || !confirm(`Forget ${endpoint.service_name} (${endpoint.base_url})? The server itself is not touched.`)) return;
+    try {
+      await api.removeLLMEndpoint(endpoint.service_id);
+      await loadEndpoints();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const lastRequest = useRef(0);
   const loadModels = useCallback(async () => {
     if (!selected) return;
+    // Only the latest request may update state: a slow, unreachable endpoint must not
+    // overwrite the list of the one selected after it.
+    const id = ++lastRequest.current;
     setLoading(true);
     setError(null);
     try {
-      setModels(await api.getLLMModels(selected));
-      setLoaded(await api.getLLMRunning(selected).catch(() => []));
+      const list = await api.getLLMModels(selected);
+      const running = await api.getLLMRunning(selected).catch(() => []);
+      if (id !== lastRequest.current) return;
+      setModels(list);
+      setLoaded(running);
     } catch (e: any) {
+      if (id !== lastRequest.current) return;
       setModels([]);
       setError(e.message);
     } finally {
-      setLoading(false);
+      if (id === lastRequest.current) setLoading(false);
     }
   }, [selected]);
 
   useEffect(() => {
     loadModels();
   }, [loadModels]);
+
+  // Follow llama.cpp models that are still loading or downloading.
+  const busy = models.some((m) => m.status === 'loading' || m.status === 'downloading');
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(loadModels, 3000);
+    return () => clearInterval(t);
+  }, [busy, loadModels]);
+
+  const toggleLoaded = async (m: LLMModel) => {
+    try {
+      await api.setLLMModelLoaded(selected, m.name, !isUp(m.status));
+      await loadModels();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
 
   const pull = async (name: string) => {
     if (!name.trim() || !selected) return;
@@ -115,8 +251,9 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
           <span>No LLM server deployed yet</span>
         </div>
         <p className="text-xs text-gray-400">
-          Enable <span className="text-white">Ollama</span> (and optionally Open WebUI or vLLM) in the planner, assign it to
-          your GPU node and deploy. Its models can then be managed here.
+          Enable <span className="text-white">Ollama</span> or <span className="text-white">llama.cpp Server</span> (and
+          optionally Open WebUI or vLLM) in the planner, assign it to your GPU node and deploy. Its models can then be
+          managed here.
         </p>
         <button
           onClick={onNavigateToPlanner}
@@ -124,6 +261,7 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
         >
           Open Planner
         </button>
+        <ExternalEndpointForm onAdded={onEndpointAdded} />
       </div>
     );
   }
@@ -154,8 +292,26 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
+          {endpoint?.external && (
+            <button
+              onClick={removeEndpoint}
+              className="p-1.5 text-gray-400 hover:text-rose-400 rounded-lg hover:bg-dark-700"
+              title="Forget this registered server"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            onClick={() => setShowRegister((v) => !v)}
+            className="p-1.5 text-gray-400 hover:text-white rounded-lg hover:bg-dark-700"
+            title="Register an existing server"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
         </div>
       </div>
+
+      {showRegister && <ExternalEndpointForm onAdded={onEndpointAdded} />}
 
       {endpoint && <div className="text-[11px] font-mono text-gray-500">API: {endpoint.base_url}</div>}
 
@@ -166,14 +322,15 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
         </div>
       )}
 
-      {endpoint?.api_kind === 'ollama' && (
+      {canPull && (
         <div className="space-y-2">
           <div className="flex items-center space-x-2">
             <input
               value={pullName}
               onChange={(e) => setPullName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && pull(pullName)}
-              placeholder="Model to pull, e.g. qwen2.5:7b"
+              placeholder={PULL_PLACEHOLDER[kind!]}
+              aria-label="Model to pull"
               className={inputCls}
             />
             <button
@@ -186,7 +343,7 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
             </button>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {SUGGESTED_MODELS.map((m) => (
+            {(SUGGESTED_MODELS[kind!] || []).map((m) => (
               <button
                 key={m}
                 onClick={() => setPullName(m)}
@@ -224,22 +381,38 @@ const LLMPanel: React.FC<{ onNavigateToPlanner: () => void }> = ({ onNavigateToP
               </tr>
             )}
             {models.map((m) => {
-              const isLoaded = loaded.some((l) => l.name === m.name || l.model === m.name);
+              const status = m.status ?? (loaded.some((l) => l.name === m.name || l.model === m.name) ? 'loaded' : null);
               return (
                 <tr key={m.name}>
                   <td className="px-4 py-2.5 font-mono text-white">
                     {m.name}
-                    {isLoaded && (
-                      <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">
-                        loaded
+                    {status && status !== 'unloaded' && (
+                      <span
+                        className={`ml-2 text-[10px] px-1.5 py-0.5 rounded border ${
+                          status === 'loaded'
+                            ? 'bg-emerald-950 text-emerald-400 border-emerald-800'
+                            : 'bg-dark-700 text-cyan-300 border-dark-600'
+                        }`}
+                      >
+                        {status}
                       </span>
                     )}
                   </td>
                   <td className="px-4 py-2.5">{m.parameter_size || '-'}</td>
                   <td className="px-4 py-2.5 font-mono">{m.quantization || '-'}</td>
                   <td className="px-4 py-2.5 font-mono">{formatBytes(m.size_bytes)}</td>
-                  <td className="px-4 py-2.5 text-right">
-                    {endpoint?.api_kind === 'ollama' && (
+                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    {kind === 'llamacpp' && (
+                      <button
+                        onClick={() => toggleLoaded(m)}
+                        disabled={m.status === 'downloading' || m.status === 'incomplete'}
+                        className="p-1 mr-1 text-cyan-400 hover:bg-cyan-950/40 rounded disabled:opacity-40"
+                        title={isUp(m.status) ? 'Unload model' : 'Load model'}
+                      >
+                        {isUp(m.status) ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                    {canPull && (
                       <button
                         onClick={() => remove(m.name)}
                         className="p-1 text-rose-400 hover:bg-rose-950/40 rounded"

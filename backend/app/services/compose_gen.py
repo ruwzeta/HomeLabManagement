@@ -180,8 +180,9 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
 
     for alloc in node_allocations:
         svc = ctx.catalog[alloc.service_id]
+        gpu = gpu_settings(svc, node)
         service_def: Dict[str, Any] = {
-            "image": svc.image,
+            "image": svc.gpu_images.get(node.gpu_vendor, svc.image) if gpu else svc.image,
             "container_name": alloc.service_id,
             "restart": "unless-stopped",
             "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
@@ -221,7 +222,7 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
         if svc.ipc:
             service_def["ipc"] = svc.ipc
 
-        service_def.update(gpu_settings(svc, node))
+        service_def.update(gpu)
         if svc.requires_gpu and "deploy" not in service_def and "devices" not in service_def:
             warnings.append(f"{svc.name} requires a GPU but {node.name} has no compatible GPU configured.")
 

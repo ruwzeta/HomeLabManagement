@@ -15,6 +15,7 @@ import type {
   JobCreate,
   LLMEndpoint,
   LLMModel,
+  ExternalLLMEndpointInput,
   DevServersResponse,
   DevServerProfile,
   DevServerProfileInput,
@@ -215,4 +216,14 @@ export const api = {
   installHomeAssistantUpdate: (entityId: string) =>
     json<{ message: string }>(`/homeassistant/updates/${enc(entityId)}/install`, { method: 'POST' }),
   createHomeAssistantBackup: () => json<{ message: string }>('/homeassistant/backups', { method: 'POST' }),
+  setLLMModelLoaded: (serviceId: string, name: string, loaded: boolean) =>
+    json<{ message: string }>(`/llm/${enc(serviceId)}/models/${loaded ? 'load' : 'unload'}`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  registerLLMEndpoint: (ep: ExternalLLMEndpointInput) =>
+    json<LLMEndpoint>('/llm/external', { method: 'POST', body: JSON.stringify(ep) }),
+  removeLLMEndpoint: async (serviceId: string) => {
+    await apiFetch(`/llm/external/${enc(serviceId)}`, { method: 'DELETE' });
+  },
 };
