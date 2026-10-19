@@ -5,6 +5,7 @@ The VM is controlled with ``virsh`` over the node's executor (the SSH user must 
 in the ``libvirt`` group, so no sudo is needed). Health, updates and backups use
 Home Assistant's REST API with a long-lived access token.
 """
+import ipaddress
 import re
 import shlex
 import xml.etree.ElementTree as ET
@@ -196,3 +197,70 @@ async def install_update(cfg: HomeAssistantConfig, entity_id: str) -> str:
 
 async def create_backup(cfg: HomeAssistantConfig) -> str:
     return await _call_service(cfg, "hassio", "backup_full", {}, "Full backup")
+
+
+# ---------------------------------------------------------------------------
+# Dashboard: entity states and a whitelist of service calls
+# ---------------------------------------------------------------------------
+
+TOGGLE = {"turn_on", "turn_off", "toggle"}
+# Only these calls are proxied; anything else (e.g. shell_command, hassio) needs Home Assistant itself.
+SERVICES: Dict[str, Set[str]] = {
+    "light": TOGGLE, "switch": TOGGLE, "fan": TOGGLE, "input_boolean": TOGGLE,
+    "scene": {"turn_on"}, "script": {"turn_on"},
+    "media_player": {"turn_on", "turn_off", "media_play_pause", "media_stop", "media_next_track",
+                     "media_previous_track", "volume_set", "volume_mute", "play_media"},
+}
+SERVICE_FIELDS = {"entity_id", "brightness_pct", "volume_level", "is_volume_muted",
+                  "media_content_id", "media_content_type"}
+ENTITY_ATTRS = ("brightness", "unit_of_measurement", "device_class", "supported_features", "entity_picture",
+                "media_title", "media_artist", "app_name", "volume_level", "is_volume_muted")
+SENSOR_DOMAINS = {"sensor", "binary_sensor"}
+ENTITY_RE = re.compile(r"^([a-z_]+)\.[a-z0-9_]+$")
+
+
+async def entities(cfg: HomeAssistantConfig) -> List[Dict[str, Any]]:
+    states = await _request(cfg, "GET", "/api/states")
+    out = []
+    for s in states:
+        domain = s["entity_id"].split(".", 1)[0]
+        if domain not in SERVICES and domain not in SENSOR_DOMAINS:
+            continue
+        attrs = s.get("attributes", {})
+        out.append({
+            "entity_id": s["entity_id"],
+            "domain": domain,
+            "state": s.get("state"),
+            "name": attrs.get("friendly_name") or s["entity_id"],
+            "attributes": {k: attrs[k] for k in ENTITY_ATTRS if k in attrs},
+        })
+    return sorted(out, key=lambda e: e["name"].lower())
+
+
+async def call_service(cfg: HomeAssistantConfig, domain: str, service: str, data: Dict[str, Any]) -> str:
+    m = ENTITY_RE.match(str(data.get("entity_id", "")))
+    if service not in SERVICES.get(domain, ()) or not m or m.group(1) != domain or set(data) - SERVICE_FIELDS:
+        raise HomeAssistantError(f"Unsupported call: {domain}.{service} {sorted(data)}", 400)
+    await _request(cfg, "POST", f"/api/services/{domain}/{service}", json=data)
+    return f"Called {domain}.{service} on {data['entity_id']}."
+
+
+async def setup_cast(cfg: HomeAssistantConfig, known_hosts: List[str]) -> str:
+    """Add HA's Google Cast integration. known_hosts helps when mDNS can't reach the VM (NAT networking)."""
+    for host in known_hosts:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            raise HomeAssistantError(f"Not an IP address: {host}", 400)
+    flow = await _request(cfg, "POST", "/api/config/config_entries/flow", json={"handler": "cast"})
+    if flow.get("type") == "form":
+        flow = await _request(cfg, "POST", f"/api/config/config_entries/flow/{flow['flow_id']}",
+                              json={"known_hosts": known_hosts})
+    if flow.get("type") == "create_entry":
+        return "Google Cast is set up. Your Chromecasts appear under Media within a minute."
+    if flow.get("reason") in ("single_instance_allowed", "already_configured", "already_in_progress"):
+        # shortcut: known hosts of an existing Cast entry live in its options flow; edit them in HA.
+        return ("Google Cast is already set up in Home Assistant. Chromecasts on the network are found "
+                "automatically; to add one by IP, use Settings -> Devices -> Google Cast -> Configure in HA.")
+    raise HomeAssistantError(f"Home Assistant couldn't set up Google Cast: "
+                             f"{flow.get('reason') or flow.get('errors') or flow.get('type')}")

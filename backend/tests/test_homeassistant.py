@@ -48,6 +48,10 @@ def hass(monkeypatch):
             return httpx.Response(200, json=STATES)
         if path == "/api/states/update.home_assistant_core_update":
             return httpx.Response(200, json=STATES[0])
+        if path == "/api/config/config_entries/flow":
+            return httpx.Response(200, json=seen.mode.get("flow", {"type": "form", "flow_id": "abc123", "step_id": "config"}))
+        if path == "/api/config/config_entries/flow/abc123":
+            return httpx.Response(200, json={"type": "create_entry"})
         if path.startswith("/api/services/"):
             if seen.mode["slow"]:
                 raise httpx.ReadTimeout("still working", request=request)
@@ -165,3 +169,35 @@ def test_create_backup(client, configured, hass):
     res = client.post("/api/homeassistant/backups")
     assert res.status_code == 200 and res.json()["message"] == "Full backup finished."
     assert any(r.url.path == "/api/services/hassio/backup_full" for r in hass)
+
+
+def test_entities_keep_dashboard_domains_only(client, configured, hass):
+    ents = client.get("/api/homeassistant/entities").json()["entities"]
+    assert [e["entity_id"] for e in ents] == ["light.kitchen"]
+    assert ents[0]["domain"] == "light" and ents[0]["state"] == "on"
+
+
+def test_service_calls_are_whitelisted(client, configured, hass):
+    ok = client.post("/api/homeassistant/services/media_player/volume_set",
+                     json={"entity_id": "media_player.living_room", "volume_level": 0.4})
+    assert ok.status_code == 200
+    assert hass[-1].url.path == "/api/services/media_player/volume_set"
+    assert json.loads(hass[-1].content) == {"entity_id": "media_player.living_room", "volume_level": 0.4}
+    sent = len(hass)
+    for domain, service, body in [
+        ("hassio", "host_shutdown", {"entity_id": "hassio.x"}),          # domain not allowed
+        ("light", "turn_on", {"entity_id": "switch.kitchen"}),           # entity of another domain
+        ("light", "turn_on", {"entity_id": "light.kitchen", "x": 1}),    # unknown field
+        ("light", "turn_on", {}),                                        # no entity
+    ]:
+        assert client.post(f"/api/homeassistant/services/{domain}/{service}", json=body).status_code == 400
+    assert len(hass) == sent
+
+
+def test_cast_setup(client, configured, hass):
+    res = client.post("/api/homeassistant/cast/setup", json={"known_hosts": ["10.0.0.50"]})
+    assert res.status_code == 200 and "set up" in res.json()["message"]
+    assert json.loads(hass[-1].content) == {"known_hosts": ["10.0.0.50"]}
+    hass.mode["flow"] = {"type": "abort", "reason": "single_instance_allowed"}
+    assert "already set up" in client.post("/api/homeassistant/cast/setup", json={}).json()["message"]
+    assert client.post("/api/homeassistant/cast/setup", json={"known_hosts": ["evil; rm"]}).status_code == 400

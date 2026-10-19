@@ -1,6 +1,7 @@
 import asyncio
+from typing import Any, Dict, List
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
 
 from app.context import require_node
 from app.database import get_node_by_id, get_setting, save_setting
@@ -85,3 +86,18 @@ async def install_update(entity_id: str):
 @router.post("/backups")
 async def create_backup():
     return {"message": await ha.create_backup(await _config())}
+
+
+@router.get("/entities")
+async def list_entities():
+    return {"entities": await ha.entities(await _config())}
+
+
+@router.post("/services/{domain}/{service}")
+async def call_service(domain: str, service: str, data: Dict[str, Any] = Body(...)):
+    return {"message": await ha.call_service(await _config(), domain, service, data)}
+
+
+@router.post("/cast/setup")
+async def setup_cast(known_hosts: List[str] = Body(default=[], embed=True)):
+    return {"message": await ha.setup_cast(await _config(), known_hosts)}
