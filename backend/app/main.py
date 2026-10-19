@@ -10,9 +10,10 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import deploy, devservers, fleet, jobs, llm, nodes, planner, services
+from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, nodes, planner, services
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
+from app.services.homeassistant import HomeAssistantError
 from app.services.host_agent import HostAgentError
 from app.services.llm import LLMError
 
@@ -67,6 +68,11 @@ async def host_agent_error_handler(_: Request, exc: HostAgentError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+@app.exception_handler(HomeAssistantError)
+async def home_assistant_error_handler(_: Request, exc: HomeAssistantError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.exception_handler(LLMError)
 async def llm_error_handler(_: Request, exc: LLMError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
@@ -80,6 +86,7 @@ app.include_router(deploy.router)
 app.include_router(jobs.router)
 app.include_router(llm.router)
 app.include_router(devservers.router)
+app.include_router(homeassistant.router)
 
 
 @app.get("/api/health")

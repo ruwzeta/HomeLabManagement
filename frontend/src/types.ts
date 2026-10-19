@@ -323,3 +323,44 @@ export interface DevServersResponse {
   servers: DevServer[];
   profiles: DevServerProfile[];
 }
+
+// Home Assistant OS VM
+export interface HomeAssistantConfig {
+  node_id: string | null;
+  vm_name: string;
+  url: string;
+  /** Write-only: send a new token to replace it, or leave empty to keep the saved one. */
+  token?: string | null;
+  has_token?: boolean;
+}
+
+export type HomeAssistantVmAction = 'start' | 'shutdown' | 'reboot' | 'destroy';
+
+export interface HomeAssistantUpdate {
+  entity_id: string;
+  title: string;
+  installed_version: string | null;
+  latest_version: string | null;
+  in_progress: boolean;
+  release_url: string | null;
+}
+
+export interface HomeAssistantStatus {
+  vm: {
+    error: string | null;
+    node_name?: string;
+    state?: string;
+    vcpus?: number | null;
+    memory_mb?: number | null;
+    autostart?: boolean;
+  };
+  ha: {
+    reachable: boolean;
+    error: string | null;
+    version?: string;
+    location_name?: string;
+    state?: string;
+    safe_mode?: boolean;
+    updates?: HomeAssistantUpdate[];
+  };
+}

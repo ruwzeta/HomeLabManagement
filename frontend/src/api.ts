@@ -18,6 +18,9 @@ import type {
   DevServersResponse,
   DevServerProfile,
   DevServerProfileInput,
+  HomeAssistantConfig,
+  HomeAssistantStatus,
+  HomeAssistantVmAction,
 } from './types';
 
 const API_BASE = '/api';
@@ -201,4 +204,15 @@ export const api = {
   deleteLLMModel: async (serviceId: string, name: string) => {
     await apiFetch(`/llm/${enc(serviceId)}/models/${name.split('/').map(enc).join('/')}`, { method: 'DELETE' });
   },
+
+  // Home Assistant OS VM
+  getHomeAssistantConfig: () => json<HomeAssistantConfig>('/homeassistant/config'),
+  saveHomeAssistantConfig: (cfg: HomeAssistantConfig) =>
+    json<HomeAssistantConfig>('/homeassistant/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getHomeAssistantStatus: () => json<HomeAssistantStatus>('/homeassistant/status'),
+  homeAssistantVmAction: (action: HomeAssistantVmAction) =>
+    json<{ message: string }>(`/homeassistant/vm/${action}`, { method: 'POST' }),
+  installHomeAssistantUpdate: (entityId: string) =>
+    json<{ message: string }>(`/homeassistant/updates/${enc(entityId)}/install`, { method: 'POST' }),
+  createHomeAssistantBackup: () => json<{ message: string }>('/homeassistant/backups', { method: 'POST' }),
 };

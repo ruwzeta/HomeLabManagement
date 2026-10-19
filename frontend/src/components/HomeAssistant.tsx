@@ -1,0 +1,363 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  House,
+  Play,
+  Power,
+  PowerOff,
+  RotateCw,
+  RefreshCw,
+  ExternalLink,
+  Settings2,
+  DatabaseBackup,
+  CloudDownload,
+  Loader2,
+  AlertCircle,
+  X,
+  Cpu,
+  MemoryStick,
+} from 'lucide-react';
+import { api } from '../api';
+import type { HomeAssistantConfig, HomeAssistantStatus, HomeAssistantVmAction, Node } from '../types';
+
+const REFRESH_MS = 15000;
+
+const card = 'rounded-2xl bg-dark-800 border border-dark-700 overflow-hidden';
+const cardHeader = 'px-5 py-3 border-b border-dark-700 flex items-center justify-between';
+const cardTitle = 'text-xs font-semibold tracking-wider uppercase text-gray-400';
+const btn =
+  'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-50 disabled:cursor-not-allowed';
+const btnNeutral = `${btn} bg-dark-900 border-dark-600 text-gray-300 hover:bg-dark-700`;
+const btnPrimary = `${btn} bg-cyan-500/10 text-cyan-300 border-cyan-500/30 hover:bg-cyan-500/20`;
+const btnDanger = `${btn} bg-rose-500/10 text-rose-300 border-rose-500/30 hover:bg-rose-500/20`;
+const inputCls =
+  'w-full px-3 py-2 rounded-lg bg-dark-900 border border-dark-600 text-sm text-gray-200 focus:outline-none focus:border-cyan-500';
+
+const VM_CONFIRM: Partial<Record<HomeAssistantVmAction, string>> = {
+  shutdown: 'Shut down Home Assistant? Your automations stop until you start it again.',
+  reboot: 'Reboot the Home Assistant VM?',
+  destroy: 'Force off the VM? This cuts the power immediately, like pulling the plug. Use Shut down unless it is stuck.',
+};
+
+export const HomeAssistant: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
+  const [cfg, setCfg] = useState<HomeAssistantConfig | null>(null);
+  const [status, setStatus] = useState<HomeAssistantStatus | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      setStatus(await api.getHomeAssistantStatus());
+    } catch (err: any) {
+      setError(err.message || 'Failed to load Home Assistant status');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    api
+      .getHomeAssistantConfig()
+      .then((c) => {
+        setCfg(c);
+        if (!c.node_id || !c.has_token) setShowSettings(true);
+      })
+      .catch((err) => setError(err.message));
+    refresh();
+    const t = setInterval(refresh, REFRESH_MS);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  const run = async (key: string, fn: () => Promise<{ message?: string }>, confirmText?: string) => {
+    if (confirmText && !confirm(confirmText)) return;
+    setBusy(key);
+    setError(null);
+    try {
+      setNotice((await fn()).message || null);
+      await refresh();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const vm = status?.vm;
+  const ha = status?.ha;
+  const running = vm?.state === 'running';
+  const updates = ha?.updates || [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-white flex items-center gap-3">
+            <House className="w-6 h-6 text-cyan-400" />
+            Home Assistant
+            {ha?.reachable && (
+              <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-400 border border-cyan-800">
+                {ha.version}
+              </span>
+            )}
+          </h1>
+          <p className="text-sm text-gray-400 mt-1">
+            The Home Assistant OS VM{vm?.node_name ? ` on ${vm.node_name}` : ''}: power, updates and backups.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {cfg?.url && (
+            <a href={cfg.url} target="_blank" rel="noreferrer" className={btnPrimary}>
+              <ExternalLink className="w-3.5 h-3.5" /> Open Home Assistant
+            </a>
+          )}
+          <button onClick={() => setShowSettings((v) => !v)} className={btnNeutral}>
+            <Settings2 className="w-3.5 h-3.5" /> Settings
+          </button>
+          <button onClick={refresh} className="p-2 rounded-lg bg-dark-800 border border-dark-700 text-gray-300 hover:bg-dark-700" title="Refresh">
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-800 text-rose-300 text-xs flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-px" />
+          <span className="flex-1">{error}</span>
+          <button onClick={() => setError(null)}>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {notice && !error && (
+        <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-800/60 text-emerald-300 text-xs flex items-center gap-2">
+          <span className="flex-1">{notice}</span>
+          <button onClick={() => setNotice(null)}>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {showSettings && cfg && (
+        <SettingsCard
+          nodes={nodes}
+          initial={cfg}
+          onSave={async (value) => {
+            const saved = await api.saveHomeAssistantConfig(value);
+            setCfg(saved);
+            setShowSettings(false);
+            setNotice('Saved Home Assistant settings');
+            await refresh();
+          }}
+        />
+      )}
+
+      {!status && !error && (
+        <div className="flex items-center gap-2 text-gray-400 text-sm py-12 justify-center">
+          <Loader2 className="w-4 h-4 animate-spin" /> Checking Home Assistant…
+        </div>
+      )}
+
+      {status && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <section className={card}>
+            <div className={cardHeader}>
+              <h2 className={cardTitle}>Virtual machine · {cfg?.vm_name}</h2>
+              {vm?.state && <StatePill state={vm.state} />}
+            </div>
+            <div className="p-5 space-y-4">
+              {vm?.error ? (
+                <p className="text-sm text-amber-300">{vm.error}</p>
+              ) : (
+                <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-gray-300">
+                  <span className="flex items-center gap-1.5">
+                    <Cpu className="w-4 h-4 text-gray-500" /> {vm?.vcpus ?? '—'} vCPU
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <MemoryStick className="w-4 h-4 text-gray-500" /> {vm?.memory_mb ? `${vm.memory_mb / 1024} GB` : '—'}
+                  </span>
+                  <span className="text-gray-400">{vm?.autostart ? 'Starts on boot' : 'Does not start on boot'}</span>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {!running && (
+                  <button disabled={!!busy} onClick={() => run('vm:start', () => api.homeAssistantVmAction('start'))} className={btnPrimary}>
+                    {busy === 'vm:start' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />} Start
+                  </button>
+                )}
+                {running &&
+                  (
+                    [
+                      ['shutdown', 'Shut down', Power, btnNeutral],
+                      ['reboot', 'Reboot', RotateCw, btnNeutral],
+                      ['destroy', 'Force off', PowerOff, btnDanger],
+                    ] as const
+                  ).map(([action, label, Icon, cls]) => (
+                    <button
+                      key={action}
+                      disabled={!!busy}
+                      onClick={() => run(`vm:${action}`, () => api.homeAssistantVmAction(action), VM_CONFIRM[action])}
+                      className={cls}
+                    >
+                      {busy === `vm:${action}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icon className="w-3.5 h-3.5" />} {label}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </section>
+
+          <section className={card}>
+            <div className={cardHeader}>
+              <h2 className={cardTitle}>Home Assistant{ha?.location_name ? ` · ${ha.location_name}` : ''}</h2>
+              {ha?.reachable && (
+                <button
+                  disabled={!!busy}
+                  onClick={() =>
+                    run('backup', api.createHomeAssistantBackup, 'Create a full backup now? It can take a few minutes.')
+                  }
+                  className={btnNeutral}
+                >
+                  {busy === 'backup' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <DatabaseBackup className="w-3.5 h-3.5" />}{' '}
+                  Create backup
+                </button>
+              )}
+            </div>
+            <div className="p-5 space-y-3">
+              {!ha?.reachable ? (
+                <p className="text-sm text-amber-300">{ha?.error}</p>
+              ) : updates.length === 0 ? (
+                <p className="text-sm text-emerald-300">
+                  Everything is up to date{ha.safe_mode ? ' (running in safe mode)' : ''}.
+                </p>
+              ) : (
+                updates.map((u) => (
+                  <div key={u.entity_id} className="flex items-center gap-3 p-3 rounded-xl bg-dark-900 border border-dark-700">
+                    <CloudDownload className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm text-gray-200 truncate">{u.title}</div>
+                      <div className="text-xs text-gray-500 font-mono">
+                        {u.installed_version} → {u.latest_version}
+                        {u.release_url && (
+                          <a href={u.release_url} target="_blank" rel="noreferrer" className="ml-2 text-cyan-400 hover:underline font-sans">
+                            Release notes
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      disabled={!!busy || u.in_progress}
+                      onClick={() =>
+                        run(
+                          `update:${u.entity_id}`,
+                          () => api.installHomeAssistantUpdate(u.entity_id),
+                          `Install ${u.title} ${u.latest_version}? Home Assistant may restart.`
+                        )
+                      }
+                      className={btnPrimary}
+                    >
+                      {busy === `update:${u.entity_id}` || u.in_progress ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                      {u.in_progress ? 'Installing…' : 'Install'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+
+const StatePill: React.FC<{ state: string }> = ({ state }) => {
+  const style =
+    state === 'running'
+      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+      : state === 'shut off'
+        ? 'bg-dark-700 text-gray-400 border-dark-600'
+        : 'bg-amber-500/10 text-amber-300 border-amber-500/30';
+  return <span className={`text-[11px] px-2 py-0.5 rounded-full border ${style}`}>{state}</span>;
+};
+
+const SettingsCard: React.FC<{
+  nodes: Node[];
+  initial: HomeAssistantConfig;
+  onSave: (cfg: HomeAssistantConfig) => Promise<void>;
+}> = ({ nodes, initial, onSave }) => {
+  const [form, setForm] = useState<HomeAssistantConfig>({ ...initial, token: '' });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const node = nodes.find((n) => n.id === form.node_id);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({ ...form, url: form.url || (node ? `http://${node.hostname}` : '') });
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className={card}>
+      <div className={cardHeader}>
+        <h2 className={cardTitle}>Connection</h2>
+      </div>
+      <div className="p-5 grid gap-4 md:grid-cols-2">
+        <label className="space-y-1">
+          <span className="text-xs text-gray-400">Node running the VM</span>
+          <select value={form.node_id || ''} onChange={(e) => setForm({ ...form, node_id: e.target.value || null })} className={inputCls}>
+            <option value="">Choose a node…</option>
+            {nodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.name} ({n.hostname})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1">
+          <span className="text-xs text-gray-400">VM name (virsh)</span>
+          <input value={form.vm_name} onChange={(e) => setForm({ ...form, vm_name: e.target.value })} className={inputCls} />
+        </label>
+        <label className="space-y-1">
+          <span className="text-xs text-gray-400">Home Assistant URL</span>
+          <input
+            value={form.url}
+            onChange={(e) => setForm({ ...form, url: e.target.value })}
+            placeholder={node ? `http://${node.hostname}` : 'http://10.0.0.178'}
+            className={inputCls}
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-xs text-gray-400">Long-lived access token</span>
+          <input
+            type="password"
+            value={form.token || ''}
+            onChange={(e) => setForm({ ...form, token: e.target.value })}
+            placeholder={initial.has_token ? 'Saved. Leave empty to keep it' : 'Paste a token from Home Assistant'}
+            autoComplete="off"
+            className={inputCls}
+          />
+        </label>
+        <p className="md:col-span-2 text-xs text-gray-500">
+          Create the token in Home Assistant: click your name (bottom left) → Security → Long-lived access tokens → Create
+          token. The node's SSH user must be in the <code className="text-gray-300">libvirt</code> group to control the VM.
+        </p>
+        {error && <p className="md:col-span-2 text-xs text-rose-300">{error}</p>}
+        <div className="md:col-span-2 flex justify-end">
+          <button type="submit" disabled={saving} className={btnPrimary}>
+            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Save
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+};

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit, SquareTerminal } from 'lucide-react';
+import { Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit, SquareTerminal, House } from 'lucide-react';
 import type { Tab } from '../App';
 
 interface NavbarProps {
@@ -114,6 +114,18 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <BrainCircuit className="w-4 h-4" />
               <span className="hidden lg:inline whitespace-nowrap">AI Lab</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('homeassistant')}
+              className={`flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === 'homeassistant'
+                  ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
+                  : 'text-gray-400 hover:text-gray-200 hover:bg-dark-700'
+              }`}
+            >
+              <House className="w-4 h-4" />
+              <span className="hidden lg:inline whitespace-nowrap">Home Assistant</span>
             </button>
 
             <button
