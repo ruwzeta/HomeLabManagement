@@ -18,6 +18,7 @@ import {
   Usb,
 } from 'lucide-react';
 import { api } from '../api';
+import { HomeAssistantDashboard } from './HomeAssistantDashboard';
 import type { HomeAssistantConfig, HomeAssistantStatus, HomeAssistantUsbDevice, HomeAssistantVmAction, Node } from '../types';
 
 const REFRESH_MS = 15000;
@@ -105,7 +106,7 @@ export const HomeAssistant: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
             )}
           </h1>
           <p className="text-sm text-gray-400 mt-1">
-            The Home Assistant OS VM{vm?.node_name ? ` on ${vm.node_name}` : ''}: power, updates and backups.
+            The Home Assistant OS VM{vm?.node_name ? ` on ${vm.node_name}` : ''}: your devices and Chromecasts, power, updates and backups.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -266,6 +267,8 @@ export const HomeAssistant: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
               )}
             </div>
           </section>
+
+          {ha?.reachable && cfg?.url && <HomeAssistantDashboard haUrl={cfg.url} onError={setError} onNotice={setNotice} />}
 
           <UsbCard busy={busy} run={run} />
         </div>

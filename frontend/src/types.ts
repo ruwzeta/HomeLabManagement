@@ -382,3 +382,22 @@ export interface HomeAssistantStatus {
     updates?: HomeAssistantUpdate[];
   };
 }
+
+export interface HomeAssistantEntity {
+  entity_id: string;
+  domain: string;
+  state: string;
+  name: string;
+  attributes: {
+    brightness?: number; // 0-255
+    unit_of_measurement?: string;
+    device_class?: string;
+    supported_features?: number;
+    entity_picture?: string; // relative to the HA URL
+    media_title?: string;
+    media_artist?: string;
+    app_name?: string;
+    volume_level?: number; // 0-1
+    is_volume_muted?: boolean;
+  };
+}
