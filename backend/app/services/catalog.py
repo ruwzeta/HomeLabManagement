@@ -574,7 +574,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         id="govee2mqtt",
         name="govee2mqtt",
         category="home",
-        description="Bridges Govee lights and sensors to Home Assistant over MQTT (LAN, Govee IoT cloud or Platform API). Fill in GOVEE_EMAIL, GOVEE_PASSWORD and GOVEE_API_KEY.",
+        description="Bridges Govee lights and sensors (e.g. the H5179 thermometer) to Home Assistant over MQTT. Uses only the Govee Platform API: fill in GOVEE_API_KEY.",
         image="ghcr.io/wez/govee2mqtt:latest",
         default_ports=[PortMapping(host=8056, container=8056, protocol="tcp")],
         min_ram_mb=128,
@@ -583,8 +583,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
             VolumeMapping(host_path="./govee2mqtt/data", container_path="/data", mode="rw"),
         ],
         env_variables={
-            "GOVEE_EMAIL": "",
-            "GOVEE_PASSWORD": "",
+            # Platform API key only: no Govee account email/password, so the IoT cloud login stays off.
             "GOVEE_API_KEY": "",
             "GOVEE_MQTT_HOST": "{{service:mosquitto:host}}",
             "GOVEE_MQTT_PORT": "{{service:mosquitto:port}}",

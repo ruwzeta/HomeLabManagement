@@ -83,6 +83,8 @@ def test_govee2mqtt_shares_the_mosquitto_password():
     assert "GOVEE_MQTT_HOST=mosquitto" in services["govee2mqtt"]["environment"]
     assert "GOVEE_MQTT_PORT=1883" in services["govee2mqtt"]["environment"]
     assert "GOVEE_MQTT_PASSWORD=${SECRET_MQTT_PASSWORD}" in services["govee2mqtt"]["environment"]
+    # Platform API key only; no Govee account login.
+    assert not any(e.startswith(("GOVEE_EMAIL=", "GOVEE_PASSWORD=")) for e in services["govee2mqtt"]["environment"])
     assert "MQTT_PASSWORD=${SECRET_MQTT_PASSWORD}" in services["mosquitto"]["environment"]
     # The shell must see $MQTT_PASSWORD, not compose interpolation.
     assert '"$$MQTT_PASSWORD"' in services["mosquitto"]["command"][2]
