@@ -329,8 +329,8 @@ const UsbCard: React.FC<{
       </div>
       <div className="p-5 space-y-3">
         <p className="text-xs text-gray-500">
-          Pass a Bluetooth dongle through to Home Assistant. Govee sensors like the H5179 come in through govee2mqtt, so disable
-          the duplicate entities Home Assistant's Govee Bluetooth integration creates for them. Devices stay attached across VM restarts.
+          Pass a Bluetooth dongle through to Home Assistant. If govee2mqtt is running and already provides a Govee sensor like the
+          H5179, disable the duplicate entities the Govee Bluetooth integration creates for it. Devices stay attached across VM restarts.
         </p>
         {error && <p className="text-sm text-amber-300">{error}</p>}
         {devices?.length === 0 && <p className="text-sm text-gray-400">No USB devices found on the node.</p>}
