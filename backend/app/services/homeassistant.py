@@ -7,7 +7,8 @@ Home Assistant's REST API with a long-lived access token.
 """
 import re
 import shlex
-from typing import Any, Dict, Optional
+import xml.etree.ElementTree as ET
+from typing import Any, Dict, List, Optional, Set
 
 import httpx
 
@@ -18,6 +19,8 @@ VIRSH = "virsh -c qemu:///system"
 # destroy = force off (pull the plug).
 VM_ACTIONS = {"start", "shutdown", "reboot", "destroy"}
 UPDATE_ENTITY_RE = re.compile(r"^update\.[a-z0-9_]+$")
+USB_ID_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
+LSUSB_RE = re.compile(r"^Bus \d+ Device \d+: ID ([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\s*(.*)$")
 UPDATE_FEATURE_BACKUP = 8  # homeassistant.components.update.UpdateEntityFeature.BACKUP
 
 # Tests swap this for an httpx.MockTransport.
@@ -62,6 +65,57 @@ def vm_action(node: Node, vm_name: str, action: str) -> str:
     if not res.ok:
         raise HomeAssistantError(f"virsh {action} failed: {(res.stderr or res.stdout).strip()[:500]}", 400)
     return res.stdout.strip()
+
+
+# ---------------------------------------------------------------------------
+# USB passthrough (e.g. a Bluetooth dongle for Govee sensors / BLE lights)
+# ---------------------------------------------------------------------------
+
+def parse_lsusb(output: str) -> List[Dict[str, str]]:
+    # shortcut: devices are matched by vendor:product, so two identical dongles show (and attach) as one.
+    devices: Dict[str, str] = {}
+    for line in output.splitlines():
+        m = LSUSB_RE.match(line.strip())
+        if m:
+            devices.setdefault(m.group(1).lower(), m.group(2).strip())
+    # Root hubs (vendor 1d6b) can't be passed through.
+    return [{"id": i, "name": n} for i, n in devices.items() if not i.startswith("1d6b:")]
+
+
+def parse_attached_usb(domain_xml: str) -> Set[str]:
+    attached = set()
+    for src in ET.fromstring(domain_xml).iterfind("./devices/hostdev[@type='usb']/source"):
+        vendor, product = src.find("vendor"), src.find("product")
+        if vendor is not None and product is not None:
+            attached.add(f"{int(vendor.get('id'), 16):04x}:{int(product.get('id'), 16):04x}")
+    return attached
+
+
+def usb_devices(node: Node, vm_name: str) -> List[Dict[str, Any]]:
+    with ex.get_executor(node) as executor:
+        host = executor.run("lsusb")
+        xml = executor.run(f"{VIRSH} dumpxml {shlex.quote(vm_name)}")
+    if not host.ok:
+        raise HomeAssistantError(f"lsusb failed on {node.name} (install usbutils): {(host.stderr or host.stdout).strip()[:300]}")
+    if not xml.ok:
+        raise HomeAssistantError(f"virsh dumpxml {vm_name} failed: {(xml.stderr or xml.stdout).strip()[:500]}")
+    attached = parse_attached_usb(xml.stdout)
+    return [{**d, "attached": d["id"] in attached} for d in parse_lsusb(host.stdout)]
+
+
+def usb_action(node: Node, vm_name: str, usb_id: str, action: str) -> str:
+    if action not in ("attach", "detach") or not USB_ID_RE.match(usb_id):
+        raise HomeAssistantError(f"Unsupported USB action: {action} {usb_id}", 400)
+    vendor, product = usb_id.split(":")
+    xml = (f'<hostdev mode="subsystem" type="usb" managed="yes"><source>'
+           f'<vendor id="0x{vendor}"/><product id="0x{product}"/></source></hostdev>')
+    # --persistent also applies to the running VM, and keeps the device across VM restarts.
+    cmd = f"printf '%s' {shlex.quote(xml)} | {VIRSH} {action}-device {shlex.quote(vm_name)} /dev/stdin --persistent"
+    with ex.get_executor(node) as executor:
+        res = executor.run(cmd, timeout=30)
+    if not res.ok:
+        raise HomeAssistantError(f"virsh {action}-device failed: {(res.stderr or res.stdout).strip()[:500]}", 400)
+    return f"{'Attached' if action == 'attach' else 'Detached'} USB device {usb_id} {'to' if action == 'attach' else 'from'} {vm_name}."
 
 
 # ---------------------------------------------------------------------------

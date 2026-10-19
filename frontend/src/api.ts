@@ -22,6 +22,7 @@ import type {
   HomeAssistantConfig,
   HomeAssistantStatus,
   HomeAssistantVmAction,
+  HomeAssistantUsbDevice,
 } from './types';
 
 const API_BASE = '/api';
@@ -215,6 +216,9 @@ export const api = {
     json<{ message: string }>(`/homeassistant/vm/${action}`, { method: 'POST' }),
   installHomeAssistantUpdate: (entityId: string) =>
     json<{ message: string }>(`/homeassistant/updates/${enc(entityId)}/install`, { method: 'POST' }),
+  getHomeAssistantUsb: () => json<{ devices: HomeAssistantUsbDevice[] }>('/homeassistant/usb'),
+  homeAssistantUsbAction: (usbId: string, action: 'attach' | 'detach') =>
+    json<{ message: string }>(`/homeassistant/usb/${enc(usbId)}/${action}`, { method: 'POST' }),
   createHomeAssistantBackup: () => json<{ message: string }>('/homeassistant/backups', { method: 'POST' }),
   setLLMModelLoaded: (serviceId: string, name: string, loaded: boolean) =>
     json<{ message: string }>(`/llm/${enc(serviceId)}/models/${loaded ? 'load' : 'unload'}`, {

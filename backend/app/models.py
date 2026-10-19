@@ -6,7 +6,7 @@ GpuVendor = Literal["none", "nvidia", "intel", "amd"]
 LLMApiKind = Literal["ollama", "openai", "llamacpp"]
 ServiceCategory = Literal[
     "media", "arr", "privacy", "ai", "llm", "ml", "database",
-    "management", "proxy", "monitoring", "custom",
+    "management", "proxy", "monitoring", "home", "custom",
 ]
 
 
