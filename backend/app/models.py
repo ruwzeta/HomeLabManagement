@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 OsType = Literal["ubuntu", "pop_os", "windows_wsl", "debian", "fedora", "other"]
 GpuVendor = Literal["none", "nvidia", "intel", "amd"]
+LLMApiKind = Literal["ollama", "openai", "llamacpp"]
 ServiceCategory = Literal[
     "media", "arr", "privacy", "ai", "llm", "ml", "database",
     "management", "proxy", "monitoring", "custom",
@@ -104,7 +105,9 @@ class ServiceTemplate(BaseModel):
     # Services that should live on an always-on host (not a desktop / WSL box).
     always_on: bool = False
     # Marks services exposing an LLM API the "AI Lab" can manage.
-    api_kind: Optional[Literal["ollama", "openai"]] = None
+    api_kind: Optional[LLMApiKind] = None
+    # Image used instead of `image` when the node's GPU of that vendor is passed through.
+    gpu_images: dict[GpuVendor, str] = {}
     builtin: bool = True
 
 
@@ -280,10 +283,18 @@ class Job(JobCreate):
 class LLMEndpoint(BaseModel):
     service_id: str
     service_name: str
-    api_kind: Literal["ollama", "openai"]
-    node_id: str
+    api_kind: LLMApiKind
+    node_id: Optional[str] = None  # None for registered external endpoints
     node_name: str
     base_url: str
+    external: bool = False
+
+
+class ExternalLLMEndpointCreate(BaseModel):
+    """An LLM server HomeOrch did not deploy, e.g. a native llama-server.exe."""
+    name: str = Field(min_length=1, max_length=80)
+    base_url: str = Field(pattern=r"^https?://[A-Za-z0-9.\-\[\]:]+/?$")
+    api_kind: LLMApiKind = "llamacpp"
 
 
 class LLMModel(BaseModel):
@@ -293,6 +304,8 @@ class LLMModel(BaseModel):
     family: Optional[str] = None
     parameter_size: Optional[str] = None
     quantization: Optional[str] = None
+    # llama.cpp router only: unloaded / loading / loaded / sleeping / downloading / incomplete
+    status: Optional[str] = None
 
 
 class ModelPullRequest(BaseModel):

@@ -15,6 +15,7 @@ import type {
   JobCreate,
   LLMEndpoint,
   LLMModel,
+  ExternalLLMEndpointInput,
   DevServersResponse,
   DevServerProfile,
   DevServerProfileInput,
@@ -200,5 +201,15 @@ export const api = {
   pullModelPath: (serviceId: string) => `/llm/${enc(serviceId)}/models/pull`,
   deleteLLMModel: async (serviceId: string, name: string) => {
     await apiFetch(`/llm/${enc(serviceId)}/models/${name.split('/').map(enc).join('/')}`, { method: 'DELETE' });
+  },
+  setLLMModelLoaded: (serviceId: string, name: string, loaded: boolean) =>
+    json<{ message: string }>(`/llm/${enc(serviceId)}/models/${loaded ? 'load' : 'unload'}`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  registerLLMEndpoint: (ep: ExternalLLMEndpointInput) =>
+    json<LLMEndpoint>('/llm/external', { method: 'POST', body: JSON.stringify(ep) }),
+  removeLLMEndpoint: async (serviceId: string) => {
+    await apiFetch(`/llm/external/${enc(serviceId)}`, { method: 'DELETE' });
   },
 };

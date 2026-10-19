@@ -76,7 +76,8 @@ export interface ServiceTemplate {
   docs_url?: string | null;
   default_enabled: boolean;
   always_on: boolean;
-  api_kind?: 'ollama' | 'openai' | null;
+  api_kind?: LLMApiKind | null;
+  gpu_images?: Partial<Record<GpuVendor, string>>;
   builtin: boolean;
 }
 
@@ -242,13 +243,22 @@ export interface Job extends JobCreate {
   error?: string | null;
 }
 
+export type LLMApiKind = 'ollama' | 'openai' | 'llamacpp';
+
 export interface LLMEndpoint {
   service_id: string;
   service_name: string;
-  api_kind: 'ollama' | 'openai';
-  node_id: string;
+  api_kind: LLMApiKind;
+  node_id?: string | null;
   node_name: string;
   base_url: string;
+  external: boolean;
+}
+
+export interface ExternalLLMEndpointInput {
+  name: string;
+  base_url: string;
+  api_kind: LLMApiKind;
 }
 
 export interface LLMModel {
@@ -258,6 +268,7 @@ export interface LLMModel {
   family?: string | null;
   parameter_size?: string | null;
   quantization?: string | null;
+  status?: string | null;
 }
 
 // --- Dev servers on the host (via host-agent/agent.py) ---------------------
