@@ -99,6 +99,11 @@ class ServiceTemplate(BaseModel):
     command: Optional[list[str]] = None
     shm_size: Optional[str] = None
     ipc: Optional[str] = None
+    cap_add: list[str] = []
+    devices: list[str] = []
+    # Route all traffic through another service's network (e.g. a VPN gateway) when
+    # both are on the same node: compose `network_mode: service:<id>`.
+    network_via: Optional[str] = None
     dependencies: list[str] = []
     docs_url: Optional[str] = None
     default_enabled: bool = True
