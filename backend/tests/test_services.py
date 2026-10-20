@@ -108,6 +108,24 @@ def test_gpu_passthrough_by_vendor():
     assert "deploy" not in pg and "devices" not in pg
 
 
+def test_arr_stack_routes_through_vpn_gateway():
+    ctx = _ctx({"gluetun": "media", "radarr": "media", "qbittorrent": "media", "jellyfin": "media",
+                "jellyseerr": "media", "sonarr": "core"})
+    yaml_str, _, warnings = generate_node_compose(MEDIA, ctx)
+    svcs = _services(yaml_str)
+    assert svcs["gluetun"]["cap_add"] == ["NET_ADMIN"]
+    assert svcs["gluetun"]["devices"] == ["/dev/net/tun:/dev/net/tun"]
+    assert svcs["radarr"]["network_mode"] == "service:gluetun" and "networks" not in svcs["radarr"]
+    assert "ports" not in svcs["radarr"]
+    assert {"7878:7878", "8085:8080"} <= set(svcs["gluetun"]["ports"])
+    assert "network_mode" not in svcs["jellyfin"] and "network_mode" not in svcs["jellyseerr"]
+    # Without a gateway on its node, sonarr runs normally but the user is warned.
+    core_yaml, _, core_warnings = generate_node_compose(CORE, ctx)
+    assert "network_mode" not in _services(core_yaml)["sonarr"]
+    assert any("not routed through Gluetun" in w for w in core_warnings)
+    assert not any("not routed" in w for w in warnings)
+
+
 def test_vllm_command_and_ipc():
     ctx = _ctx({"vllm": "gpu"})
     vllm = _services(generate_node_compose(GPU, ctx)[0])["vllm"]

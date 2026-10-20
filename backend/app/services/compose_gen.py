@@ -77,6 +77,12 @@ def host_port_for(svc: ServiceTemplate, alloc: Optional[ServiceAllocation], cont
     return overrides.get(mapping.container, mapping.host)
 
 
+def routed_via(ctx: RenderContext, svc: ServiceTemplate, node_id: Optional[str]) -> Optional[str]:
+    """The gateway whose network `svc` shares, if that gateway runs on the same node."""
+    gateway = ctx.active_allocations.get(svc.network_via or "")
+    return svc.network_via if gateway and gateway.node_id == node_id else None
+
+
 def resolve_service_endpoint(
     ctx: RenderContext, target_id: str, from_node: Optional[Node], container_port: Optional[int] = None,
 ) -> Tuple[str, Optional[int], bool]:
@@ -91,7 +97,7 @@ def resolve_service_endpoint(
     target_node = ctx.node_map[alloc.node_id]  # type: ignore[index]
     if from_node is not None and target_node.id == from_node.id:
         cport = container_port or (svc.default_ports[0].container if svc.default_ports else None)
-        return target_id, cport, True
+        return routed_via(ctx, svc, target_node.id) or target_id, cport, True
     return target_node.hostname, host_port_for(svc, alloc, container_port), True
 
 
@@ -222,11 +228,33 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
         if svc.ipc:
             service_def["ipc"] = svc.ipc
 
+        if svc.cap_add:
+            service_def["cap_add"] = list(svc.cap_add)
+
         service_def.update(gpu)
         if svc.requires_gpu and "deploy" not in service_def and "devices" not in service_def:
             warnings.append(f"{svc.name} requires a GPU but {node.name} has no compatible GPU configured.")
+        if svc.devices:
+            service_def["devices"] = service_def.get("devices", []) + list(svc.devices)
+
+        via = routed_via(ctx, svc, node.id)
+        if via:
+            # Shares the gateway's network stack; its ports are published on the gateway below.
+            del service_def["networks"]
+            service_def["network_mode"] = f"service:{via}"
+            service_def["depends_on"] = [via]
+        elif svc.network_via:
+            via_name = ctx.catalog[svc.network_via].name if svc.network_via in ctx.catalog else svc.network_via
+            warnings.append(
+                f"{svc.name} is not routed through {via_name}: deploy {via_name} on {node.name} to send its traffic over the VPN."
+            )
 
         compose["services"][alloc.service_id] = service_def
+
+    for service_id, service_def in compose["services"].items():
+        if "network_mode" in service_def and "ports" in service_def:
+            gateway = compose["services"][service_def["network_mode"].split(":", 1)[1]]
+            gateway["ports"] = gateway.get("ports", []) + service_def.pop("ports")
 
     used_secrets = collect_secret_names(
         {a.service_id: ctx.catalog[a.service_id] for a in node_allocations}, node_allocations
