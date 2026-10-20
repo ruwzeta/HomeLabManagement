@@ -201,3 +201,14 @@ def test_cast_setup(client, configured, hass):
     hass.mode["flow"] = {"type": "abort", "reason": "single_instance_allowed"}
     assert "already set up" in client.post("/api/homeassistant/cast/setup", json={}).json()["message"]
     assert client.post("/api/homeassistant/cast/setup", json={"known_hosts": ["evil; rm"]}).status_code == 400
+
+
+def test_environment_canada_setup(client, configured, hass):
+    res = client.post("/api/homeassistant/weather/setup")
+    assert res.status_code == 200 and "set up" in res.json()["message"]
+    assert json.loads(hass[-2].content) == {"handler": "environment_canada"}
+    assert json.loads(hass[-1].content) == {}
+    hass.mode["flow"] = {"type": "abort", "reason": "already_configured"}
+    assert "already set up" in client.post("/api/homeassistant/weather/setup").json()["message"]
+    hass.mode["flow"] = {"type": "abort", "reason": "cannot_connect"}
+    assert client.post("/api/homeassistant/weather/setup").status_code == 502

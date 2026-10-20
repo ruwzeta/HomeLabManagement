@@ -214,8 +214,9 @@ SERVICES: Dict[str, Set[str]] = {
 SERVICE_FIELDS = {"entity_id", "brightness_pct", "volume_level", "is_volume_muted",
                   "media_content_id", "media_content_type"}
 ENTITY_ATTRS = ("brightness", "unit_of_measurement", "device_class", "supported_features", "entity_picture",
-                "media_title", "media_artist", "app_name", "volume_level", "is_volume_muted")
-SENSOR_DOMAINS = {"sensor", "binary_sensor"}
+                "media_title", "media_artist", "app_name", "volume_level", "is_volume_muted",
+                "temperature", "temperature_unit", "humidity", "wind_speed", "wind_speed_unit")
+SENSOR_DOMAINS = {"sensor", "binary_sensor", "weather"}
 ENTITY_RE = re.compile(r"^([a-z_]+)\.[a-z0-9_]+$")
 
 
@@ -245,6 +246,14 @@ async def call_service(cfg: HomeAssistantConfig, domain: str, service: str, data
     return f"Called {domain}.{service} on {data['entity_id']}."
 
 
+async def _run_flow(cfg: HomeAssistantConfig, handler: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    """Start an integration's config flow and answer its first form with ``data``."""
+    flow = await _request(cfg, "POST", "/api/config/config_entries/flow", json={"handler": handler})
+    if flow.get("type") == "form":
+        flow = await _request(cfg, "POST", f"/api/config/config_entries/flow/{flow['flow_id']}", json=data)
+    return flow
+
+
 async def setup_cast(cfg: HomeAssistantConfig, known_hosts: List[str]) -> str:
     """Add HA's Google Cast integration. known_hosts helps when mDNS can't reach the VM (NAT networking)."""
     for host in known_hosts:
@@ -252,10 +261,7 @@ async def setup_cast(cfg: HomeAssistantConfig, known_hosts: List[str]) -> str:
             ipaddress.ip_address(host)
         except ValueError:
             raise HomeAssistantError(f"Not an IP address: {host}", 400)
-    flow = await _request(cfg, "POST", "/api/config/config_entries/flow", json={"handler": "cast"})
-    if flow.get("type") == "form":
-        flow = await _request(cfg, "POST", f"/api/config/config_entries/flow/{flow['flow_id']}",
-                              json={"known_hosts": known_hosts})
+    flow = await _run_flow(cfg, "cast", {"known_hosts": known_hosts})
     if flow.get("type") == "create_entry":
         return "Google Cast is set up. Your Chromecasts appear under Media within a minute."
     if flow.get("reason") in ("single_instance_allowed", "already_configured", "already_in_progress"):
@@ -263,4 +269,16 @@ async def setup_cast(cfg: HomeAssistantConfig, known_hosts: List[str]) -> str:
         return ("Google Cast is already set up in Home Assistant. Chromecasts on the network are found "
                 "automatically; to add one by IP, use Settings -> Devices -> Google Cast -> Configure in HA.")
     raise HomeAssistantError(f"Home Assistant couldn't set up Google Cast: "
+                             f"{flow.get('reason') or flow.get('errors') or flow.get('type')}")
+
+
+async def setup_environment_canada(cfg: HomeAssistantConfig) -> str:
+    """Add HA's Environment Canada weather integration for the station nearest HA's home location."""
+    # shortcut: no station/lat/long input, HA defaults to its home location; pick another station in HA if needed.
+    flow = await _run_flow(cfg, "environment_canada", {})
+    if flow.get("type") == "create_entry":
+        return "Environment Canada is set up. Weather for your home location appears here within a minute."
+    if flow.get("reason") == "already_configured":
+        return "Environment Canada is already set up in Home Assistant."
+    raise HomeAssistantError(f"Home Assistant couldn't set up Environment Canada: "
                              f"{flow.get('reason') or flow.get('errors') or flow.get('type')}")
