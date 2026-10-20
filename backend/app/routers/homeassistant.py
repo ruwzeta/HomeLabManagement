@@ -101,3 +101,8 @@ async def call_service(domain: str, service: str, data: Dict[str, Any] = Body(..
 @router.post("/cast/setup")
 async def setup_cast(known_hosts: List[str] = Body(default=[], embed=True)):
     return {"message": await ha.setup_cast(await _config(), known_hosts)}
+
+
+@router.post("/weather/setup")
+async def setup_weather():
+    return {"message": await ha.setup_environment_canada(await _config())}

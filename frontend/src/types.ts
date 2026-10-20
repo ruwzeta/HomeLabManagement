@@ -399,5 +399,10 @@ export interface HomeAssistantEntity {
     app_name?: string;
     volume_level?: number; // 0-1
     is_volume_muted?: boolean;
+    temperature?: number;
+    temperature_unit?: string;
+    humidity?: number;
+    wind_speed?: number;
+    wind_speed_unit?: string;
   };
 }

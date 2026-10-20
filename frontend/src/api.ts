@@ -226,6 +226,7 @@ export const api = {
     json<{ message: string }>(`/homeassistant/services/${enc(domain)}/${enc(service)}`, { method: 'POST', body: JSON.stringify(data) }),
   setupHomeAssistantCast: (knownHosts: string[]) =>
     json<{ message: string }>('/homeassistant/cast/setup', { method: 'POST', body: JSON.stringify({ known_hosts: knownHosts }) }),
+  setupHomeAssistantWeather: () => json<{ message: string }>('/homeassistant/weather/setup', { method: 'POST' }),
   setLLMModelLoaded: (serviceId: string, name: string, loaded: boolean) =>
     json<{ message: string }>(`/llm/${enc(serviceId)}/models/${loaded ? 'load' : 'unload'}`, {
       method: 'POST',

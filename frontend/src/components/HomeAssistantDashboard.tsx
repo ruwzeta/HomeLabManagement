@@ -16,6 +16,7 @@ import {
   Loader2,
   Search,
   Plus,
+  CloudSun,
 } from 'lucide-react';
 import { api } from '../api';
 import type { HomeAssistantEntity } from '../types';
@@ -121,9 +122,64 @@ export const HomeAssistantDashboard: React.FC<{ haUrl: string; onError: (msg: st
   const toggles = by('light', 'switch', 'fan', 'input_boolean');
   const actions = by('scene', 'script');
   const sensors = by('sensor', 'binary_sensor').filter((e) => e.state !== 'unavailable');
+  const weather = by('weather');
+
+  const setupWeather = async () => {
+    setBusy('weather');
+    try {
+      onNotice((await api.setupHomeAssistantWeather()).message);
+      await load();
+    } catch (err: any) {
+      onError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <>
+      <section className={card}>
+        <div className={cardHeader}>
+          <h2 className={cardTitle}>Weather · Environment Canada</h2>
+          {weather.length === 0 && (
+            <button onClick={setupWeather} disabled={busy === 'weather'} className={btnPrimary}>
+              {busy === 'weather' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />} Add
+              Environment Canada
+            </button>
+          )}
+        </div>
+        <div className="p-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {weather.length === 0 && (
+            <p className="text-sm text-gray-400 sm:col-span-2 lg:col-span-4">
+              No weather yet. Click <span className="text-gray-200">Add Environment Canada</span> to add current conditions from the
+              weather station nearest your Home Assistant home location; its alert, AQHI and UV sensors show under Sensors.
+            </p>
+          )}
+          {weather.map((e) => {
+            const a = e.attributes;
+            return (
+              <div key={e.entity_id} className="p-4 rounded-xl bg-dark-900 border border-dark-700 flex items-center gap-3">
+                <CloudSun className="w-8 h-8 text-cyan-300 flex-shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs text-gray-400 truncate" title={e.entity_id}>
+                    {e.name}
+                  </div>
+                  <div className="text-2xl text-gray-100 font-mono">
+                    {a.temperature ?? '–'}
+                    {a.temperature_unit ?? ''}
+                  </div>
+                  <div className="text-xs text-gray-400 truncate">
+                    {e.state.replace(/-/g, ' ')}
+                    {a.humidity != null && ` · ${a.humidity}% humidity`}
+                    {a.wind_speed != null && ` · wind ${a.wind_speed} ${a.wind_speed_unit ?? ''}`}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <section className={card}>
         <div className={cardHeader}>
           <h2 className={cardTitle}>Media · Chromecast</h2>
