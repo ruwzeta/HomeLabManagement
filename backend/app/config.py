@@ -37,7 +37,7 @@ class Settings(BaseModel):
     known_hosts_path: Path = DATA_DIR / "known_hosts"
     # Extra origins allowed to call the API from a browser. HomeOrch's own origin and
     # loopback origins (the Vite dev server) are always allowed; "*" allows any site.
-    cors_origins: list[str] = _env_list("HOMEORCH_CORS_ORIGINS", [])
+    cors_origins: list[str] = [o.rstrip("/") for o in _env_list("HOMEORCH_CORS_ORIGINS", [])]
     # Without an API token, only these hostnames (plus IP addresses, single-label names and
     # .local/.lan/.home/.home.arpa/.internal names) may be used to reach HomeOrch.
     allowed_hosts: list[str] = _env_list("HOMEORCH_ALLOWED_HOSTS", [])
