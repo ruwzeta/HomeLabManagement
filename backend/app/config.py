@@ -55,6 +55,9 @@ class Settings(BaseModel):
     host_agent_token: str | None = (os.environ.get("HOMEORCH_HOST_AGENT_TOKEN")
                                     or os.environ.get("HOMEORCH_API_TOKEN") or None)
 
+    # Nightly OS update checks and installs in each node's maintenance window.
+    update_scheduler: bool = _env_bool("HOMEORCH_UPDATE_SCHEDULER", True)
+
     # Timeouts (seconds) for remote commands.
     command_timeout: int = int(os.environ.get("HOMEORCH_COMMAND_TIMEOUT", "30"))
     ssh_connect_timeout: int = int(os.environ.get("HOMEORCH_SSH_CONNECT_TIMEOUT", "8"))

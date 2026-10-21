@@ -30,7 +30,7 @@ export interface Node {
   id: string;
   name: string;
   hostname: string;
-  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'debian' | 'fedora' | 'other';
+  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'debian' | 'fedora' | 'arch' | 'other';
   connection_type: 'ssh' | 'local';
   cpu_cores: number;
   ram_gb: number;
@@ -405,4 +405,72 @@ export interface HomeAssistantEntity {
     wind_speed?: number;
     wind_speed_unit?: string;
   };
+}
+
+// OS package updates
+export type Weekday = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface UpdatePolicy {
+  mode: 'manual' | 'check' | 'install';
+  window_days: Weekday[];
+  window_start: string;
+  auto_reboot: 'never' | 'if_required';
+  held_packages: string[];
+}
+
+export interface PackageUpdate {
+  name: string;
+  current_version: string | null;
+  new_version: string | null;
+  repo: string | null;
+  security: boolean;
+}
+
+export interface NodeUpdateState {
+  node_id: string;
+  policy: UpdatePolicy;
+  pkg_manager: 'apt' | 'dnf' | 'pacman' | null;
+  os_release: string | null;
+  kernel: string | null;
+  helper_ready: boolean;
+  helper_version: number | null;
+  updates_pending: number;
+  security_pending: number;
+  reboot_required: boolean;
+  packages: PackageUpdate[];
+  last_check: string | null;
+  last_check_error: string | null;
+  last_apply: string | null;
+  last_scheduled_apply: string | null;
+  security_since: string | null;
+}
+
+export interface NodeUpdateOverview {
+  node_id: string;
+  node_name: string;
+  hostname: string;
+  os_type: Node['os_type'];
+  eligible: boolean;
+  reason: string | null;
+  busy: boolean;
+  state: NodeUpdateState;
+}
+
+export interface UpdateRun {
+  id: string;
+  node_id: string;
+  kind: 'check' | 'apply' | 'reboot' | 'prepare';
+  trigger: 'manual' | 'schedule';
+  started_at: string;
+  finished_at: string | null;
+  status: 'success' | 'error';
+  summary: string;
+  packages: PackageUpdate[];
+  log: string;
+}
+
+export interface StartedUpdateRun {
+  run_id: string;
+  node_id: string;
+  kind: 'apply' | 'reboot';
 }

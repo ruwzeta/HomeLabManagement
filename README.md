@@ -18,6 +18,7 @@ It is agentless: nodes are reached over **SSH**, and the machine running HomeOrc
   - **Local LLMs**: list models on deployed Ollama / llama.cpp / OpenAI-compatible servers, **pull models with live progress** (Ollama library or Hugging Face GGUF repos), delete models, see which are loaded, and **load / unload** llama.cpp models. Servers HomeOrch did not deploy (e.g. a native `llama-server.exe` on Windows) can be registered by URL from the AI Lab.
   - **Training & batch jobs**: launch one-off GPU containers (`--gpus all`, specific devices, shm size, host IPC), track status/exit codes, follow logs, cancel. Relative volumes live under the node's deploy dir so datasets and checkpoints persist.
 - **🏠 Home Assistant** — manage a Home Assistant OS VM running under libvirt on one of your nodes: power (start / shut down / reboot / force off over SSH with `virsh`; the SSH user must be in the `libvirt` group), HA version, pending Core / OS / Supervisor / add-on updates with one-click install, and full backups (needs a long-lived access token, stored server-side and never returned by the API).
+- **🔄 OS updates** — the Updates tab checks every Linux node (apt, dnf or pacman) for pending package updates, flags security updates, installs them with a live log, reboots when a kernel update needs it and waits for the node to come back, and keeps a history of every run. Per node you can hold back packages and pick a policy: manual, nightly check, or nightly check plus install in a weekly maintenance window with optional auto-reboot. Failures and security updates left for a week raise a Home Assistant notification.
 - **📚 Catalog + custom services** — built-ins for media, *arr, local LLMs, ML, databases, privacy and monitoring, plus **your own containers** added from the UI.
 - **⚡ Deployment** — generates `docker-compose.yml` + `.env` per node, deploys with a live terminal, `docker compose down` to stop, deployment history, and a zip export for GitOps / offline use.
 - **🛡️ Security** — optional API token, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
@@ -81,6 +82,7 @@ Set `HOMEORCH_SEED_DEMO=true` on an empty database to explore with the example 4
 | `HOMEORCH_SEED_DEMO` | `false` | Seed the example fleet. |
 | `HOMEORCH_CORS_ORIGINS` | `*` | Comma-separated allowed origins. |
 | `HOMEORCH_COMMAND_TIMEOUT` | `30` | Seconds per remote command. |
+| `HOMEORCH_UPDATE_SCHEDULER` | `true` | Nightly OS update checks and installs in each node's window. Windows use the container's `TZ`. |
 
 ---
 
@@ -94,6 +96,10 @@ sudo systemctl enable --now ssh
 sudo usermod -aG docker $USER      # log out/in afterwards
 ssh-copy-id homelab@<node-ip>      # from the HomeOrch machine: key auth is recommended
 ```
+
+### OS updates
+
+Checking for updates needs nothing extra (on Arch, install `pacman-contrib` for `checkupdates`). To install updates and reboot from HomeOrch, open the node's row in the **Updates** tab and click **Prepare**. It installs `/usr/local/sbin/homeorch-update` (root-owned, fixed subcommands only) and `/etc/sudoers.d/homeorch-update`, which lets the SSH user run that one file with `sudo` and nothing else. The sudo password you type is used for that SSH session only and is not stored. Set `TZ` (e.g. `America/Toronto`) so maintenance windows use your local time.
 
 ### GPU nodes
 

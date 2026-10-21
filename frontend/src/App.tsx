@@ -9,6 +9,7 @@ import { ContainerManager } from './components/ContainerManager';
 import { AILab } from './components/AILab';
 import { DevServers } from './components/DevServers';
 import { HomeAssistant } from './components/HomeAssistant';
+import { OsUpdates } from './components/OsUpdates';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
@@ -21,7 +22,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'ai' | 'homeassistant' | 'catalog' | 'deploy';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'homeassistant' | 'catalog' | 'deploy';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -36,6 +37,7 @@ export function App() {
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [deployTargetNodeId, setDeployTargetNodeId] = useState<string | undefined>();
   const [isLoading, setIsLoading] = useState(true);
+  const [securityUpdates, setSecurityUpdates] = useState(0);
 
   useEffect(() => {
     const onAuthRequired = () => setNeedsToken(true);
@@ -58,6 +60,10 @@ export function App() {
       setAllocations(fetchedAllocs);
       setValidation(fetchedValidation);
       setNeedsToken(false);
+      api
+        .getUpdatesOverview()
+        .then((rows) => setSecurityUpdates(rows.reduce((sum, r) => sum + (r.eligible ? r.state.security_pending : 0), 0)))
+        .catch(() => undefined);
     } catch (err: any) {
       if (!(err instanceof AuthRequiredError)) {
         console.error('Failed to load initial data:', err);
@@ -202,6 +208,7 @@ export function App() {
         totalNodes={nodes.length}
         activeServicesCount={activeServicesCount}
         hasErrors={hasErrors}
+        securityUpdates={securityUpdates}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -255,6 +262,8 @@ export function App() {
         {activeTab === 'containers' && <ContainerManager nodes={nodes} initialNodeId={containersNodeId} />}
 
         {activeTab === 'devservers' && <DevServers />}
+
+        {activeTab === 'updates' && <OsUpdates onSecurityCount={setSecurityUpdates} />}
 
         {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
 

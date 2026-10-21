@@ -86,6 +86,7 @@ export const NodeModal: React.FC<NodeModalProps> = ({
                 <option value="windows_wsl">Windows WSL2</option>
                 <option value="debian">Debian</option>
                 <option value="fedora">Fedora</option>
+                <option value="arch">Arch Linux</option>
                 <option value="other">Other Linux</option>
               </select>
             </div>

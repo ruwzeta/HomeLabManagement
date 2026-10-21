@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -10,12 +11,14 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, nodes, planner, services
+from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, nodes, planner, services, updates
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
 from app.services.homeassistant import HomeAssistantError
 from app.services.host_agent import HostAgentError
 from app.services.llm import LLMError
+from app.services import update_scheduler, update_service
+from app.services.os_updates import UpdateError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -28,7 +31,11 @@ async def lifespan(app: FastAPI):
             "HOMEORCH_API_TOKEN is not set: anyone who can reach this port can control your containers. "
             "Set a token unless HomeOrch is only reachable from a trusted network."
         )
+    scheduler = asyncio.create_task(update_scheduler.run_forever()) if settings.update_scheduler else None
     yield
+    if scheduler:
+        scheduler.cancel()
+    await update_service.shutdown()
 
 
 app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
@@ -73,6 +80,16 @@ async def home_assistant_error_handler(_: Request, exc: HomeAssistantError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+@app.exception_handler(UpdateError)
+async def update_error_handler(_: Request, exc: UpdateError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(update_service.UpdateBusyError)
+async def update_busy_handler(_: Request, exc: update_service.UpdateBusyError):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
 @app.exception_handler(LLMError)
 async def llm_error_handler(_: Request, exc: LLMError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
@@ -87,6 +104,7 @@ app.include_router(jobs.router)
 app.include_router(llm.router)
 app.include_router(devservers.router)
 app.include_router(homeassistant.router)
+app.include_router(updates.router)
 
 
 @app.get("/api/health")

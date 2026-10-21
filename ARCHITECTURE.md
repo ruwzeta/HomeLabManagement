@@ -37,6 +37,8 @@ Blocking work runs in worker threads. Long streams (`docker logs -f`, `docker co
 | **Job** | One-off container (`homeorch-job-<id>`, labelled `homeorch.job`) with GPU/shm/IPC options and tracked status. |
 | **Secret** | Random value generated on first use of `{{secret:name}}`. |
 | **DeploymentLog** | Output and result of every deploy / stop. |
+| **NodeUpdateState** | Per node: update policy (mode, window, auto-reboot, held packages), package manager, helper status, last check result (pending packages, security count, reboot needed). |
+| **UpdateRun** | History of every OS update check, install, reboot and helper install, with its log. |
 
 Schema changes are applied at startup by adding missing columns, so existing databases upgrade in place.
 
@@ -91,11 +93,20 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/planner` | `validate`, `auto-optimize`, `apply-recommendations` |
 | `/api/deploy` | `preview`, `execute/{node}/stream`, `stop/{node}/stream`, `history`, `export-all` |
 | `/api/jobs` | Launch, list (status refreshed), logs / follow, cancel, delete |
+| `/api/updates` | Overview, `check-all`, per node `check`, `policy`, `prepare`, `apply`, `reboot`; `runs/{id}/stream` tails a background run; `history` |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 
 When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. A `?token=` query parameter is also accepted for download links.
 
-## 6. Technology
+## 6. OS updates
+
+- **Checks** run as the SSH user: `apt list --upgradable`, `dnf check-update` (+ `updateinfo --security`), or `checkupdates` (+ `arch-audit`). Reboot needed comes from `/var/run/reboot-required`, `dnf needs-restarting -r`, or a missing `/usr/lib/modules/$(uname -r)`.
+- **Root access** goes through one helper, `backend/app/services/homeorch-update.sh`, installed as `/usr/local/sbin/homeorch-update` with a sudoers rule for that path only. It accepts `version`, `refresh`, `apply [held...]` and `reboot`, and validates package names.
+- **Installs and reboots** run in a worker thread on the server; the UI only tails the log, so closing the browser never interrupts an upgrade. A run refuses to start if another package manager is running or `/` has under 1 GB free, compares running containers before and after, and after a reboot waits up to 10 minutes for a new boot id over SSH. Reboots are skipped while a HomeOrch job runs on the node.
+- **Scheduler** (`update_scheduler.py`): every 5 minutes, one node at a time. Nodes on `check` or `install` get a check every 23 hours; `install` nodes get updates in their 3-hour window, and a window missed while HomeOrch was off is caught up within 24 hours without a reboot.
+- **Notifications** go to Home Assistant as persistent notifications when an install or reboot fails, containers are missing afterwards, or security updates have waited 7 days.
+
+## 7. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.
