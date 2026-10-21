@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 from pydantic import BaseModel
 
@@ -26,6 +27,29 @@ DB_PATH = DATA_DIR / "homelab.db"
 COMPOSE_OUTPUT_DIR = DATA_DIR / "compose_stacks"
 COMPOSE_OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
 
+API_TOKEN_FILE = DATA_DIR / "api_token"
+
+
+def _load_api_token() -> tuple[str, bool]:
+    """HOMEORCH_API_TOKEN, else the token saved in the data folder, else a new one saved
+    there, so the API is never left open. Returns (token, newly generated)."""
+    if os.environ.get("HOMEORCH_API_TOKEN"):
+        return os.environ["HOMEORCH_API_TOKEN"], False
+    try:
+        saved = API_TOKEN_FILE.read_text().strip()
+        if saved:
+            return saved, False
+    except OSError:
+        pass
+    token = secrets.token_hex(32)
+    fd = os.open(API_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    return token, True
+
+
+_API_TOKEN, API_TOKEN_GENERATED = _load_api_token()
+
 
 class Settings(BaseModel):
     app_name: str = "HomeOrch Homelab Manager"
@@ -42,8 +66,10 @@ class Settings(BaseModel):
     # .local/.lan/.home/.home.arpa/.internal names) may be used to reach HomeOrch.
     allowed_hosts: list[str] = _env_list("HOMEORCH_ALLOWED_HOSTS", [])
 
-    # When set, every /api request must carry `Authorization: Bearer <token>`.
-    api_token: str | None = os.environ.get("HOMEORCH_API_TOKEN") or None
+    # Every /api request must carry `Authorization: Bearer <token>`. Without HOMEORCH_API_TOKEN
+    # a token is generated on first start and kept in <data dir>/api_token.
+    api_token: str | None = _API_TOKEN
+    api_token_file: Path = API_TOKEN_FILE
 
     # Seed the original 4-node example fleet (fake IPs). Off by default.
     seed_demo: bool = _env_bool("HOMEORCH_SEED_DEMO", False)

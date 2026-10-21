@@ -66,3 +66,15 @@ def test_loopback_dev_frontend_passes_cors(client):
     assert res.status_code == 200 and res.headers["access-control-allow-origin"] == "http://localhost:5173"
     res = client.options("/api/nodes", headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"})
     assert "access-control-allow-origin" not in res.headers
+
+
+def test_api_token_is_generated_once_and_kept(tmp_path, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "API_TOKEN_FILE", tmp_path / "api_token")
+    monkeypatch.delenv("HOMEORCH_API_TOKEN", raising=False)
+    token, new = config._load_api_token()
+    assert new and len(token) == 64
+    assert (tmp_path / "api_token").stat().st_mode & 0o777 == 0o600
+    assert config._load_api_token() == (token, False)
+    monkeypatch.setenv("HOMEORCH_API_TOKEN", "from-env")
+    assert config._load_api_token() == ("from-env", False)

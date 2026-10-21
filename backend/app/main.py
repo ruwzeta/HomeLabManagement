@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import settings
+from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, media, ml, nodes, planner, services, updates
@@ -29,11 +30,12 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-    if not settings.api_token:
+    if API_TOKEN_GENERATED:
         logging.getLogger("homeorch").warning(
-            "HOMEORCH_API_TOKEN is not set: anyone who can reach this port can control your containers. "
-            "Set a token unless HomeOrch is only reachable from a trusted network."
-        )
+            "No HOMEORCH_API_TOKEN set, so HomeOrch generated one and saved it in %s. "
+            "Paste it when the dashboard asks: %s", settings.api_token_file, settings.api_token)
+    elif not os.environ.get("HOMEORCH_API_TOKEN"):
+        logging.getLogger("homeorch").info("Using the API token saved in %s.", settings.api_token_file)
     scheduler = asyncio.create_task(update_scheduler.run_forever()) if settings.update_scheduler else None
     yield
     if scheduler:

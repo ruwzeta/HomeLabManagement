@@ -27,7 +27,7 @@ It is agentless: nodes are reached over **SSH**, and the machine running HomeOrc
 - **🔄 OS updates** — the Updates tab checks every Linux node (apt, dnf or pacman) for pending package updates, flags security updates, installs them with a live log, reboots when a kernel update needs it and waits for the node to come back, and keeps a history of every run. Per node you can hold back packages and pick a policy: manual, nightly check, or nightly check plus install in a weekly maintenance window with optional auto-reboot. Failures and security updates left for a week raise a Home Assistant notification.
 - **📚 Catalog + custom services** — built-ins for media, *arr, local LLMs, ML, databases, privacy and monitoring, plus **your own containers** added from the UI.
 - **⚡ Deployment** — generates `docker-compose.yml` + `.env` per node, deploys with a live terminal, `docker compose down` to stop, deployment history, and a zip export for GitOps / offline use.
-- **🛡️ Security** — optional API token, cross-site and DNS-rebinding protection, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
+- **🛡️ Security** — API token (generated if you don't set one), cross-site and DNS-rebinding protection, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
 
 ### Built-in catalog
 
@@ -80,7 +80,7 @@ Set `HOMEORCH_SEED_DEMO=true` on an empty database to explore with the example 4
 
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
-| `HOMEORCH_API_TOKEN` | *(unset)* | Require `Authorization: Bearer <token>` on the API (the UI asks for it once). |
+| `HOMEORCH_API_TOKEN` | *(generated)* | Token every API call must send as `Authorization: Bearer <token>` (the UI asks for it once). If unset, HomeOrch generates one on first start, saves it in `<data dir>/api_token` and prints it in the log. |
 | `HOMEORCH_LOCAL_HOSTNAME` | auto-detected | LAN address of the HomeOrch machine for the “This host” node. |
 | `HOMEORCH_LOCAL_DEPLOY_DIR` | `/opt/homelab` | Stack directory for the local node. |
 | `HOMEORCH_REGISTER_LOCAL_NODE` | `true` | Register the local machine as a node on first start. |
