@@ -33,3 +33,4 @@ host-agent/.venv/
 host-agent/logs/
 host-agent/state.json
 host-agent/agent.pid
+ha-dashboard-backup-20261019-232545.json
