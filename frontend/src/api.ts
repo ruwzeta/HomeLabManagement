@@ -24,6 +24,11 @@ import type {
   HomeAssistantVmAction,
   HomeAssistantUsbDevice,
   HomeAssistantEntity,
+  NodeUpdateOverview,
+  NodeUpdateState,
+  UpdatePolicy,
+  UpdateRun,
+  StartedUpdateRun,
 } from './types';
 
 const API_BASE = '/api';
@@ -207,6 +212,24 @@ export const api = {
   deleteLLMModel: async (serviceId: string, name: string) => {
     await apiFetch(`/llm/${enc(serviceId)}/models/${name.split('/').map(enc).join('/')}`, { method: 'DELETE' });
   },
+
+  // OS package updates
+  getUpdatesOverview: () => json<NodeUpdateOverview[]>('/updates'),
+  checkAllUpdates: () => json<NodeUpdateOverview[]>('/updates/check-all', { method: 'POST' }),
+  checkNodeUpdates: (nodeId: string) => json<NodeUpdateState>(`/updates/nodes/${enc(nodeId)}/check`, { method: 'POST' }),
+  setUpdatePolicy: (nodeId: string, policy: UpdatePolicy) =>
+    json<NodeUpdateState>(`/updates/nodes/${enc(nodeId)}/policy`, { method: 'PUT', body: JSON.stringify(policy) }),
+  prepareNodeUpdates: (nodeId: string, sudoPassword: string) =>
+    json<NodeUpdateState>(`/updates/nodes/${enc(nodeId)}/prepare`, {
+      method: 'POST',
+      body: JSON.stringify({ sudo_password: sudoPassword || null }),
+    }),
+  applyNodeUpdates: (nodeId: string, reboot: boolean) =>
+    json<StartedUpdateRun>(`/updates/nodes/${enc(nodeId)}/apply?reboot=${reboot}`, { method: 'POST' }),
+  rebootNode: (nodeId: string) => json<StartedUpdateRun>(`/updates/nodes/${enc(nodeId)}/reboot`, { method: 'POST' }),
+  updateRunStreamPath: (runId: string) => `/updates/runs/${enc(runId)}/stream`,
+  getUpdateHistory: (nodeId?: string, limit = 20) =>
+    json<UpdateRun[]>(`/updates/history?limit=${limit}${nodeId ? `&node_id=${enc(nodeId)}` : ''}`),
 
   // Home Assistant OS VM
   getHomeAssistantConfig: () => json<HomeAssistantConfig>('/homeassistant/config'),

@@ -1,7 +1,9 @@
+import re
 from typing import Literal, Optional
-from pydantic import BaseModel, Field
 
-OsType = Literal["ubuntu", "pop_os", "windows_wsl", "debian", "fedora", "other"]
+from pydantic import BaseModel, Field, field_validator
+
+OsType = Literal["ubuntu", "pop_os", "windows_wsl", "debian", "fedora", "arch", "other"]
 GpuVendor = Literal["none", "nvidia", "intel", "amd"]
 LLMApiKind = Literal["ollama", "openai", "llamacpp"]
 ServiceCategory = Literal[
@@ -335,3 +337,88 @@ class HomeAssistantConfigPublic(HomeAssistantConfig):
     @classmethod
     def from_config(cls, cfg: HomeAssistantConfig) -> "HomeAssistantConfigPublic":
         return cls(**{**cfg.model_dump(), "token": None}, has_token=bool(cfg.token))
+
+
+# ---------------------------------------------------------------------------
+# OS package updates
+# ---------------------------------------------------------------------------
+
+PackageManager = Literal["apt", "dnf", "pacman"]
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+PACKAGE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9.+_:@-]{0,127}$"
+
+
+class UpdatePolicy(BaseModel):
+    # manual: only from the UI. check: nightly check. install: check, and install in the window.
+    mode: Literal["manual", "check", "install"] = "manual"
+    window_days: list[Weekday] = ["sun"]
+    window_start: str = Field(default="03:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    auto_reboot: Literal["never", "if_required"] = "never"
+    held_packages: list[str] = []
+
+    @field_validator("held_packages")
+    @classmethod
+    def _valid_names(cls, names: list[str]) -> list[str]:
+        for name in names:
+            if not re.match(PACKAGE_NAME_PATTERN, name):
+                raise ValueError(f"Not a package name: {name!r}")
+        return sorted(set(names))
+
+
+class PackageUpdate(BaseModel):
+    name: str
+    current_version: Optional[str] = None
+    new_version: Optional[str] = None
+    repo: Optional[str] = None
+    security: bool = False
+
+
+class NodeUpdateState(BaseModel):
+    node_id: str
+    policy: UpdatePolicy = UpdatePolicy()
+    pkg_manager: Optional[PackageManager] = None
+    os_release: Optional[str] = None
+    kernel: Optional[str] = None
+    # The root helper is installed and this node's SSH user may run it (root, or sudo without a password).
+    helper_ready: bool = False
+    helper_version: Optional[int] = None
+    updates_pending: int = 0
+    security_pending: int = 0
+    reboot_required: bool = False
+    packages: list[PackageUpdate] = []
+    last_check: Optional[str] = None
+    last_check_error: Optional[str] = None
+    last_apply: Optional[str] = None
+    last_scheduled_apply: Optional[str] = None
+    security_since: Optional[str] = None
+    security_notified_at: Optional[str] = None
+
+
+class UpdateRun(BaseModel):
+    id: str
+    node_id: str
+    kind: Literal["check", "apply", "reboot", "prepare"]
+    trigger: Literal["manual", "schedule"] = "manual"
+    started_at: str
+    finished_at: Optional[str] = None
+    status: Literal["success", "error"] = "error"
+    summary: str = ""
+    packages: list[PackageUpdate] = []
+    log: str = ""
+
+
+class NodeUpdateOverview(BaseModel):
+    node_id: str
+    node_name: str
+    hostname: str
+    os_type: OsType
+    # Windows (WSL) and the HomeOrch host itself are listed but not managed.
+    eligible: bool
+    reason: Optional[str] = None
+    busy: bool = False
+    state: NodeUpdateState
+
+
+class PrepareUpdatesRequest(BaseModel):
+    # Used once for the SSH session that installs the helper; never stored.
+    sudo_password: Optional[str] = None

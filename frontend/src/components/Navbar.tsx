@@ -1,5 +1,5 @@
 import React from 'react';
-import { Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit, SquareTerminal, House } from 'lucide-react';
+import { Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit, SquareTerminal, House, PackageCheck } from 'lucide-react';
 import type { Tab } from '../App';
 
 interface NavbarProps {
@@ -9,6 +9,7 @@ interface NavbarProps {
   totalNodes: number;
   activeServicesCount: number;
   hasErrors: boolean;
+  securityUpdates: number;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -18,6 +19,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   totalNodes,
   activeServicesCount,
   hasErrors,
+  securityUpdates,
 }) => {
   return (
     <header className="bg-dark-800 border-b border-dark-700 sticky top-0 z-50">
@@ -102,6 +104,24 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <SquareTerminal className="w-4 h-4" />
               <span className="hidden lg:inline whitespace-nowrap">Dev Servers</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('updates')}
+              title={securityUpdates ? `${securityUpdates} security update(s) pending` : undefined}
+              className={`flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors relative ${
+                activeTab === 'updates'
+                  ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/30'
+                  : 'text-gray-400 hover:text-gray-200 hover:bg-dark-700'
+              }`}
+            >
+              <PackageCheck className="w-4 h-4" />
+              <span className="hidden lg:inline whitespace-nowrap">Updates</span>
+              {securityUpdates > 0 && (
+                <span className="min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] leading-4 text-center absolute -top-1 -right-1">
+                  {securityUpdates}
+                </span>
+              )}
             </button>
 
             <button

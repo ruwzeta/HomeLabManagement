@@ -10,7 +10,9 @@ from typing import AsyncIterator, Dict, Iterable, List, Optional
 import aiosqlite
 
 from app.config import settings
-from app.models import DeploymentLog, Job, LLMEndpoint, Node, ServiceAllocation, ServiceTemplate
+from app.models import (
+    DeploymentLog, Job, LLMEndpoint, Node, NodeUpdateState, ServiceAllocation, ServiceTemplate, UpdateRun,
+)
 from app.services.catalog import BUILTIN_IDS, merge_catalog
 
 logger = logging.getLogger(__name__)
@@ -105,7 +107,7 @@ def _local_os_type() -> str:
         os_id = data.get("ID", "").strip('"')
     except OSError:
         return "other"
-    return {"ubuntu": "ubuntu", "pop": "pop_os", "debian": "debian", "fedora": "fedora"}.get(os_id, "other")
+    return {"ubuntu": "ubuntu", "pop": "pop_os", "debian": "debian", "fedora": "fedora", "arch": "arch"}.get(os_id, "other")
 
 
 async def init_db() -> None:
@@ -168,6 +170,20 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS secrets (
                 name TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS node_updates (
+                node_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS update_runs (
+                id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                data TEXT NOT NULL
             )
         """)
         await db.execute("""
@@ -258,6 +274,7 @@ async def delete_node(node_id: str) -> bool:
     async with connect() as db:
         cursor = await db.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
         await db.execute("UPDATE allocations SET node_id = NULL WHERE node_id = ?", (node_id,))
+        await db.execute("DELETE FROM node_updates WHERE node_id = ?", (node_id,))
         await db.commit()
         return cursor.rowcount > 0
 
@@ -486,3 +503,48 @@ async def delete_job(job_id: str) -> bool:
         cursor = await db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         await db.commit()
         return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# OS updates: per-node policy + last check, and run history
+# ---------------------------------------------------------------------------
+
+async def get_update_state(node_id: str) -> NodeUpdateState:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM node_updates WHERE node_id = ?", (node_id,))
+        r = await cursor.fetchone()
+    return NodeUpdateState.model_validate_json(r["data"]) if r else NodeUpdateState(node_id=node_id)
+
+
+async def save_update_state(state: NodeUpdateState) -> NodeUpdateState:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO node_updates (node_id, data) VALUES (?, ?) "
+            "ON CONFLICT(node_id) DO UPDATE SET data=excluded.data",
+            (state.node_id, state.model_dump_json()),
+        )
+        await db.commit()
+    return state
+
+
+async def save_update_run(run: UpdateRun) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO update_runs (id, node_id, started_at, data) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (run.id, run.node_id, run.started_at, run.model_dump_json()),
+        )
+        await db.commit()
+
+
+async def list_update_runs(node_id: Optional[str] = None, limit: int = 20) -> List[UpdateRun]:
+    query = "SELECT data FROM update_runs"
+    params: list = []
+    if node_id:
+        query += " WHERE node_id = ?"
+        params.append(node_id)
+    query += " ORDER BY started_at DESC LIMIT ?"
+    params.append(limit)
+    async with connect() as db:
+        cursor = await db.execute(query, params)
+        return [UpdateRun.model_validate_json(r["data"]) for r in await cursor.fetchall()]
