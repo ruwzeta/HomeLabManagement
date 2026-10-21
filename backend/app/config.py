@@ -1,5 +1,6 @@
 import os
 import secrets
+import time
 from pathlib import Path
 from pydantic import BaseModel
 
@@ -41,8 +42,18 @@ def _load_api_token() -> tuple[str, bool]:
             return saved, False
     except OSError:
         pass
+    # Exclusive create: if another worker got there first, use its token instead (waiting
+    # briefly in case it hasn't finished writing).
     token = secrets.token_hex(32)
-    fd = os.open(API_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        fd = os.open(API_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        for _ in range(50):
+            saved = API_TOKEN_FILE.read_text().strip()
+            if saved:
+                return saved, False
+            time.sleep(0.1)
+        raise RuntimeError(f"{API_TOKEN_FILE} is empty; delete it and restart HomeOrch.")
     with os.fdopen(fd, "w") as f:
         f.write(token + "\n")
     return token, True

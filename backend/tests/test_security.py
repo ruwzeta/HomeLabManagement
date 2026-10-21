@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from app.config import settings
@@ -78,3 +80,17 @@ def test_api_token_is_generated_once_and_kept(tmp_path, monkeypatch):
     assert config._load_api_token() == (token, False)
     monkeypatch.setenv("HOMEORCH_API_TOKEN", "from-env")
     assert config._load_api_token() == ("from-env", False)
+
+
+def test_concurrent_first_starts_agree_on_one_token(tmp_path, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "API_TOKEN_FILE", tmp_path / "api_token")
+    monkeypatch.delenv("HOMEORCH_API_TOKEN", raising=False)
+    real_open = os.open
+
+    def racing_open(path, flags, mode=0o777):  # another worker creates the file just before us
+        (tmp_path / "api_token").write_text("winner\n")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(config.os, "open", racing_open)
+    assert config._load_api_token() == ("winner", False)
