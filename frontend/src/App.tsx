@@ -7,6 +7,7 @@ import { ServiceCatalog } from './components/ServiceCatalog';
 import { DeployManager } from './components/DeployManager';
 import { ContainerManager } from './components/ContainerManager';
 import { AILab } from './components/AILab';
+import { MLStudio } from './components/MLStudio';
 import { DevServers } from './components/DevServers';
 import { HomeAssistant } from './components/HomeAssistant';
 import { OsUpdates } from './components/OsUpdates';
@@ -22,7 +23,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'homeassistant' | 'catalog' | 'deploy';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'catalog' | 'deploy';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -267,6 +268,8 @@ export function App() {
           {activeTab === 'updates' && <OsUpdates onSecurityCount={setSecurityUpdates} />}
 
           {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
+
+          {activeTab === 'ml' && <MLStudio nodes={nodes} />}
 
           {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
 

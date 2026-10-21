@@ -474,3 +474,166 @@ export interface StartedUpdateRun {
   node_id: string;
   kind: 'apply' | 'reboot';
 }
+
+// ---------------------------------------------------------------------------
+// ML Studio
+// ---------------------------------------------------------------------------
+
+export type MLFramework = 'ultralytics' | 'pytorch';
+export type MLTask = 'detect' | 'segment' | 'classify' | 'pose' | 'obb' | 'regress';
+export type DatasetFormat = 'yolo' | 'imagefolder' | 'csv';
+export type MLRunKind = 'train' | 'val' | 'test' | 'predict' | 'export';
+export type LayerType =
+  | 'linear' | 'conv2d' | 'maxpool2d' | 'avgpool2d' | 'adaptiveavgpool2d' | 'flatten' | 'relu' | 'leakyrelu'
+  | 'gelu' | 'silu' | 'sigmoid' | 'tanh' | 'softmax' | 'dropout' | 'batchnorm1d' | 'batchnorm2d';
+
+export interface MLDatasetInput {
+  name: string;
+  node_id: string;
+  path: string;
+  format: DatasetFormat;
+  data_yaml: string;
+  target_column?: string | null;
+  description: string;
+}
+
+export interface DatasetInspection {
+  ok: boolean;
+  message: string;
+  checked_at: string;
+  classes: string[];
+  splits: Record<string, number>;
+  total: number;
+  columns: string[];
+}
+
+export interface MLDataset extends MLDatasetInput {
+  id: string;
+  created_at: string;
+  inspection?: DatasetInspection | null;
+}
+
+export interface LayerSpec {
+  type: LayerType;
+  out_features?: number | null;
+  out_channels?: number | null;
+  kernel_size: number;
+  stride: number;
+  padding: number;
+  output_size: number;
+  p: number;
+}
+
+export interface TrainParams {
+  epochs: number;
+  imgsz: number;
+  batch: number;
+  lr0: number;
+  optimizer: 'auto' | 'SGD' | 'Adam' | 'AdamW';
+  patience: number;
+  workers: number;
+  seed: number;
+  cos_lr: boolean;
+  amp: boolean;
+  val_fraction: number;
+  test_fraction: number;
+  extra: Record<string, string | number | boolean>;
+}
+
+export interface MLPlanInput {
+  name: string;
+  description: string;
+  framework: MLFramework;
+  task: MLTask;
+  base_model: string;
+  layers: LayerSpec[];
+  input_shape: number[];
+  dataset_id?: string | null;
+  params: TrainParams;
+}
+
+export interface MLPlan extends MLPlanInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeFit {
+  node_id: string;
+  node_name: string;
+  device: 'cuda' | 'cpu';
+  gpu: string;
+  vram_gb: number;
+  fits: boolean;
+  score: number;
+  reason: string;
+}
+
+export interface MLPlanCheck {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  params?: number | null;
+  gflops?: number | null;
+  est_train_vram_gb?: number | null;
+  est_infer_vram_gb?: number | null;
+  layers: { index: number; type: string; output_shape: number[]; params: number }[];
+  node_fits: NodeFit[];
+  recommended_node_id?: string | null;
+}
+
+export interface SahiParams {
+  enabled: boolean;
+  slice_height: number;
+  slice_width: number;
+  overlap_height_ratio: number;
+  overlap_width_ratio: number;
+  perform_standard_pred: boolean;
+  postprocess_type: 'GREEDYNMM' | 'NMM' | 'NMS';
+  postprocess_match_metric: 'IOS' | 'IOU';
+  postprocess_match_threshold: number;
+}
+
+export interface MLRunInput {
+  plan_id: string;
+  kind: MLRunKind;
+  node_id?: string | null;
+  dataset_id?: string | null;
+  weights?: string | null;
+  source?: string | null;
+  device: string;
+  imgsz?: number | null;
+  conf: number;
+  iou: number;
+  sahi: SahiParams;
+  export_format: 'onnx' | 'torchscript' | 'openvino' | 'engine' | 'tflite' | 'coreml' | 'ncnn';
+  image?: string | null;
+  params: Record<string, string | number | boolean>;
+}
+
+export interface MLRun extends MLRunInput {
+  id: string;
+  name: string;
+  framework: MLFramework;
+  task: MLTask;
+  node_id: string;
+  job_id: string;
+  status: JobStatus;
+  created_at: string;
+  finished_at?: string | null;
+  output_dir: string;
+  device_used: string;
+  epoch?: number | null;
+  epochs?: number | null;
+  metrics: Record<string, number>;
+  history: Record<string, number>[];
+  per_class: Record<string, string | number>[];
+  summary: string;
+  error?: string | null;
+  result_loaded: boolean;
+}
+
+export interface MLArtifact {
+  path: string;
+  size: number;
+}

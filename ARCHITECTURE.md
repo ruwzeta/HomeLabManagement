@@ -39,6 +39,9 @@ Blocking work runs in worker threads. Long streams (`docker logs -f`, `docker co
 | **DeploymentLog** | Output and result of every deploy / stop. |
 | **NodeUpdateState** | Per node: update policy (mode, window, auto-reboot, held packages), package manager, helper status, last check result (pending packages, security count, reboot needed). |
 | **UpdateRun** | History of every OS update check, install, reboot and helper install, with its log. |
+| **MLDataset** | A dataset folder (or CSV file) on a node, its format, and the last inspection (classes, images per split). |
+| **MLPlan** | Framework (Ultralytics or custom PyTorch), task, base model or layer list, input shape, dataset, training parameters. |
+| **MLRun** | One train / val / test / predict / export of a plan: its job, node, device, progress, metrics, per-class results. |
 
 Schema changes are applied at startup by adding missing columns, so existing databases upgrade in place.
 
@@ -94,6 +97,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/deploy` | `preview`, `execute/{node}/stream`, `stop/{node}/stream`, `history`, `export-all` |
 | `/api/jobs` | Launch, list (status refreshed), logs / follow, cancel, delete |
 | `/api/updates` | Overview, `check-all`, per node `check`, `policy`, `prepare`, `apply`, `reboot`; `runs/{id}/stream` tails a background run; `history` |
+| `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `artifacts`, `files/{path}`) |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 
 When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. A `?token=` query parameter is also accepted for download links.
@@ -106,7 +110,16 @@ When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` requi
 - **Scheduler** (`update_scheduler.py`): every 5 minutes, one node at a time. Nodes on `check` or `install` get a check every 23 hours; `install` nodes get updates in their 3-hour window, and a window missed while HomeOrch was off is caught up within 24 hours without a reboot.
 - **Notifications** go to Home Assistant as persistent notifications when an install or reboot fails, containers are missing afterwards, or security updates have waited 7 days.
 
-## 7. Technology
+## 7. ML Studio
+
+- **Plan check** (`ml_planner.py`) works without torch: it propagates shapes through a custom network, counts parameters, reads YOLO sizes from the Ultralytics model tables, estimates training and inference memory, and ranks nodes (NVIDIA VRAM fit, CPU cores, online, and that the dataset lives there).
+- **Runs** are jobs. HomeOrch writes `runner.py` (`homeorch_ml_runner.py`) and `config.json` into `<deploy_dir>/ml/runs/<id>/` and starts `ultralytics/ultralytics:latest` (NVIDIA, with `--gpus`) or `:latest-cpu`. Mounts: `<deploy_dir>/ml` at `/ml` (base weights cache in `/ml/models`), the dataset read-only at `/data`, a prediction source at `/source`. The runner rewrites `data.yaml` paths to the mount.
+- **Reporting**: the runner rewrites `progress.json` every epoch and writes `result.json` once (status, metrics, per-class rows, summary). HomeOrch reads both over SSH when runs are listed; a container that exits without a result is marked failed with its exit code.
+- **SAHI** is pip-installed into the container on first use. Predict runs `get_sliced_prediction` per image and saves visuals; val / test with SAHI matches sliced predictions to the YOLO labels and computes mAP with Ultralytics' `ap_per_class`.
+- **Custom networks** are `nn.Sequential` models trained on class folders or CSV (inputs and regression targets are standardised; the scaling is stored in the checkpoint) and export to ONNX or TorchScript.
+- AMD and Intel GPUs run on the CPU image for now.
+
+## 8. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.

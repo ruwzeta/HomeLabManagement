@@ -29,6 +29,14 @@ import type {
   UpdatePolicy,
   UpdateRun,
   StartedUpdateRun,
+  MLDataset,
+  MLDatasetInput,
+  MLPlan,
+  MLPlanInput,
+  MLPlanCheck,
+  MLRun,
+  MLRunInput,
+  MLArtifact,
 } from './types';
 
 const API_BASE = '/api';
@@ -185,6 +193,39 @@ export const api = {
   },
   getJobLogs: async (id: string, tail = 500) => (await apiFetch(`/jobs/${enc(id)}/logs?tail=${tail}`)).text(),
   followJobLogsPath: (id: string, tail = 500) => `/jobs/${enc(id)}/logs?tail=${tail}&follow=true`,
+
+  // ML Studio
+  getMLDatasets: () => json<MLDataset[]>('/ml/datasets'),
+  createMLDataset: (d: MLDatasetInput) => json<MLDataset>('/ml/datasets', { method: 'POST', body: JSON.stringify(d) }),
+  updateMLDataset: (id: string, d: MLDatasetInput) =>
+    json<MLDataset>(`/ml/datasets/${enc(id)}`, { method: 'PUT', body: JSON.stringify(d) }),
+  deleteMLDataset: async (id: string) => {
+    await apiFetch(`/ml/datasets/${enc(id)}`, { method: 'DELETE' });
+  },
+  inspectMLDataset: (id: string) => json<MLDataset>(`/ml/datasets/${enc(id)}/inspect`, { method: 'POST' }),
+  getMLPlans: () => json<MLPlan[]>('/ml/plans'),
+  createMLPlan: (p: MLPlanInput) => json<MLPlan>('/ml/plans', { method: 'POST', body: JSON.stringify(p) }),
+  updateMLPlan: (id: string, p: MLPlanInput) => json<MLPlan>(`/ml/plans/${enc(id)}`, { method: 'PUT', body: JSON.stringify(p) }),
+  deleteMLPlan: async (id: string) => {
+    await apiFetch(`/ml/plans/${enc(id)}`, { method: 'DELETE' });
+  },
+  checkMLPlan: (p: MLPlanInput, signal?: AbortSignal) =>
+    json<MLPlanCheck>('/ml/plans/check', { method: 'POST', body: JSON.stringify(p), signal }),
+  getMLRuns: (refresh = true) => json<MLRun[]>(`/ml/runs?refresh=${refresh}`),
+  getMLRun: (id: string) => json<MLRun>(`/ml/runs/${enc(id)}`),
+  createMLRun: (r: MLRunInput) => json<MLRun>('/ml/runs', { method: 'POST', body: JSON.stringify(r) }),
+  cancelMLRun: (id: string) => json<MLRun>(`/ml/runs/${enc(id)}/cancel`, { method: 'POST' }),
+  deleteMLRun: async (id: string, deleteFiles: boolean) => {
+    await apiFetch(`/ml/runs/${enc(id)}?delete_files=${deleteFiles}`, { method: 'DELETE' });
+  },
+  getMLRunLogs: async (id: string, tail = 500) => (await apiFetch(`/ml/runs/${enc(id)}/logs?tail=${tail}`)).text(),
+  followMLRunLogsPath: (id: string, tail = 300) => `/ml/runs/${enc(id)}/logs?tail=${tail}&follow=true`,
+  getMLArtifacts: (id: string) => json<MLArtifact[]>(`/ml/runs/${enc(id)}/artifacts`),
+  mlFileUrl(id: string, path: string, download = false): string {
+    const token = getToken();
+    const query = [download ? 'download=true' : '', token ? `token=${enc(token)}` : ''].filter(Boolean).join('&');
+    return `${API_BASE}/ml/runs/${enc(id)}/files/${path.split('/').map(enc).join('/')}${query ? `?${query}` : ''}`;
+  },
 
   // Dev servers on the host machine (proxied to host-agent/agent.py)
   getDevServers: (all = false) => json<DevServersResponse>(`/devservers?all=${all}`),
