@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Navbar } from './components/Navbar';
+import { Sidebar } from './components/Sidebar';
 import { TopologyView } from './components/TopologyView';
 import { PlannerBoard } from './components/PlannerBoard';
 import { NodeManager } from './components/NodeManager';
@@ -200,8 +200,8 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-dark-900 text-gray-100 flex flex-col font-sans">
-      <Navbar
+    <div className="min-h-screen bg-dark-900 text-gray-100 md:flex font-sans">
+      <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         onlineCount={onlineCount}
@@ -211,85 +211,87 @@ export function App() {
         securityUpdates={securityUpdates}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {loadError && (
-          <div className="mb-6 p-3 rounded-xl bg-rose-950/40 border border-rose-800 text-rose-300 text-xs flex items-center justify-between">
-            <span>Could not load data from the HomeOrch API: {loadError}</span>
-            <button onClick={loadAllData} className="px-3 py-1 rounded-lg bg-dark-700 text-gray-200">
-              Retry
-            </button>
-          </div>
-        )}
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {loadError && (
+            <div className="mb-6 p-3 rounded-xl bg-rose-950/40 border border-rose-800 text-rose-300 text-xs flex items-center justify-between">
+              <span>Could not load data from the HomeOrch API: {loadError}</span>
+              <button onClick={loadAllData} className="px-3 py-1 rounded-lg bg-dark-700 text-gray-200">
+                Retry
+              </button>
+            </div>
+          )}
 
-        {activeTab === 'topology' && (
-          <TopologyView
-            nodes={nodes}
-            catalog={catalog}
-            allocations={allocations}
-            validation={validation}
-            onDeployNode={handleNavigateDeploy}
-            onTestSSH={handleTestSSH}
-            onSelectNode={() => setActiveTab('nodes')}
-            onNavigateToPlanner={() => setActiveTab('planner')}
-          />
-        )}
+          {activeTab === 'topology' && (
+            <TopologyView
+              nodes={nodes}
+              catalog={catalog}
+              allocations={allocations}
+              validation={validation}
+              onDeployNode={handleNavigateDeploy}
+              onTestSSH={handleTestSSH}
+              onSelectNode={() => setActiveTab('nodes')}
+              onNavigateToPlanner={() => setActiveTab('planner')}
+            />
+          )}
 
-        {activeTab === 'planner' && (
-          <PlannerBoard
-            nodes={nodes}
-            catalog={catalog}
-            allocations={allocations}
-            validation={validation}
-            onUpdateAllocation={handleUpdateAllocation}
-            onAutoOptimize={handleAutoOptimize}
-            recommendations={recommendations}
-            onApplyRecommendations={handleApplyRecommendations}
-            isOptimizing={isOptimizing}
-          />
-        )}
+          {activeTab === 'planner' && (
+            <PlannerBoard
+              nodes={nodes}
+              catalog={catalog}
+              allocations={allocations}
+              validation={validation}
+              onUpdateAllocation={handleUpdateAllocation}
+              onAutoOptimize={handleAutoOptimize}
+              recommendations={recommendations}
+              onApplyRecommendations={handleApplyRecommendations}
+              isOptimizing={isOptimizing}
+            />
+          )}
 
-        {activeTab === 'nodes' && (
-          <NodeManager
-            nodes={nodes}
-            onSaveNode={handleSaveNode}
-            onDeleteNode={handleDeleteNode}
-            onTestSSH={handleTestSSH}
-            onDiscover={handleDiscover}
-            onOpenContainers={handleOpenContainers}
-          />
-        )}
+          {activeTab === 'nodes' && (
+            <NodeManager
+              nodes={nodes}
+              onSaveNode={handleSaveNode}
+              onDeleteNode={handleDeleteNode}
+              onTestSSH={handleTestSSH}
+              onDiscover={handleDiscover}
+              onOpenContainers={handleOpenContainers}
+            />
+          )}
 
-        {activeTab === 'containers' && <ContainerManager nodes={nodes} initialNodeId={containersNodeId} />}
+          {activeTab === 'containers' && <ContainerManager nodes={nodes} initialNodeId={containersNodeId} />}
 
-        {activeTab === 'devservers' && <DevServers />}
+          {activeTab === 'devservers' && <DevServers />}
 
-        {activeTab === 'updates' && <OsUpdates onSecurityCount={setSecurityUpdates} />}
+          {activeTab === 'updates' && <OsUpdates onSecurityCount={setSecurityUpdates} />}
 
-        {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
+          {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
 
-        {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
+          {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
 
-        {activeTab === 'catalog' && (
-          <ServiceCatalog
-            catalog={catalog}
-            allocations={allocations}
-            onToggleService={handleToggleService}
-            onCreateCustomService={handleCreateCustomService}
-            onDeleteCustomService={handleDeleteCustomService}
-          />
-        )}
+          {activeTab === 'catalog' && (
+            <ServiceCatalog
+              catalog={catalog}
+              allocations={allocations}
+              onToggleService={handleToggleService}
+              onCreateCustomService={handleCreateCustomService}
+              onDeleteCustomService={handleDeleteCustomService}
+            />
+          )}
 
-        {activeTab === 'deploy' && (
-          <DeployManager
-            nodes={nodes}
-            initialNodeId={deployTargetNodeId}
-          />
-        )}
-      </main>
+          {activeTab === 'deploy' && (
+            <DeployManager
+              nodes={nodes}
+              initialNodeId={deployTargetNodeId}
+            />
+          )}
+        </main>
 
-      <footer className="border-t border-dark-800 py-6 text-center text-xs text-gray-500">
-        HomeOrch Homelab Orchestration Platform • Containers, local LLMs & GPU jobs across your fleet
-      </footer>
+        <footer className="border-t border-dark-800 py-6 text-center text-xs text-gray-500">
+          HomeOrch Homelab Orchestration Platform • Containers, local LLMs & GPU jobs across your fleet
+        </footer>
+      </div>
     </div>
   );
 }
