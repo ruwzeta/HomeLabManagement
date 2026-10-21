@@ -59,7 +59,8 @@ async def require_api_token(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and request.method != "OPTIONS":
         refused = browser_request_error(request.headers.get("origin"), request.headers.get("host", ""),
-                                        settings.cors_origins, settings.allowed_hosts, bool(settings.api_token))
+                                        settings.cors_origins, settings.allowed_hosts, bool(settings.api_token),
+                                        request.headers.get("sec-fetch-site"))
         if refused:
             return JSONResponse(status_code=403, content={"detail": refused})
     if settings.api_token and path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS":

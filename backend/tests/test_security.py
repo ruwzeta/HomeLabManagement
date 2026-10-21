@@ -30,6 +30,10 @@ def test_origin_rules():
 def test_cross_site_requests_are_refused(client):
     res = client.post("/api/nodes/node-local/test", headers={"Origin": "https://evil.example.com"})
     assert res.status_code == 403 and "Cross-site" in res.json()["detail"]
+    # An <img> or link on another site sends no Origin, only fetch metadata; some GETs start deploys.
+    res = client.get("/api/deploy/stop/node-local/stream", headers={"Sec-Fetch-Site": "cross-site"})
+    assert res.status_code == 403
+    assert client.get("/api/nodes", headers={"Sec-Fetch-Site": "none"}).status_code == 200
     # Same-origin requests from the UI still work.
     assert client.get("/api/nodes", headers={"Origin": "http://testserver"}).status_code == 200
 
