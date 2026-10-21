@@ -340,6 +340,40 @@ class HomeAssistantConfigPublic(HomeAssistantConfig):
 
 
 # ---------------------------------------------------------------------------
+# Media (Jellyfin + Jellyseerr)
+# ---------------------------------------------------------------------------
+
+class MediaConfig(BaseModel):
+    # Empty URL: derived from the node and port the planner gave the service.
+    jellyfin_url: str = Field(default="", pattern=r"^(https?://[^\s/?#]+/?)?$")
+    jellyseerr_url: str = Field(default="", pattern=r"^(https?://[^\s/?#]+/?)?$")
+    # Write-only: never returned by the API.
+    jellyfin_api_key: Optional[str] = None
+    jellyseerr_api_key: Optional[str] = None
+
+
+class MediaConfigPublic(MediaConfig):
+    has_jellyfin_api_key: bool = False
+    has_jellyseerr_api_key: bool = False
+
+    @classmethod
+    def from_config(cls, cfg: MediaConfig) -> "MediaConfigPublic":
+        return cls(**{**cfg.model_dump(), "jellyfin_api_key": None, "jellyseerr_api_key": None},
+                   has_jellyfin_api_key=bool(cfg.jellyfin_api_key), has_jellyseerr_api_key=bool(cfg.jellyseerr_api_key))
+
+
+class MediaUserCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    password: str = Field(default="", max_length=256)
+
+
+class MediaWireRequest(BaseModel):
+    # Jellyfin admin login, only needed while Jellyseerr has not been set up. Never stored.
+    username: str = Field(default="", max_length=128)
+    password: str = Field(default="", max_length=256)
+
+
+# ---------------------------------------------------------------------------
 # OS package updates
 # ---------------------------------------------------------------------------
 
