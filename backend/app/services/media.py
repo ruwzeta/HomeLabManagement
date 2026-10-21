@@ -74,7 +74,7 @@ def _seerr(cfg: MediaConfig, keyed: bool = True) -> httpx.AsyncClient:
 
 
 async def _call(client: httpx.AsyncClient, name: str, method: str, path: str, *,
-                denied: Optional[str] = None, **kwargs: Any) -> Any:
+                denied: Optional[str] = None, missing_ok: bool = False, **kwargs: Any) -> Any:
     base = str(client.base_url).rstrip("/")
     try:
         res = await client.request(method, path, **kwargs)
@@ -83,6 +83,8 @@ async def _call(client: httpx.AsyncClient, name: str, method: str, path: str, *,
     if res.status_code in (401, 403):
         # Never pass a 401 through: the dashboard would read it as HomeOrch's own login prompt.
         raise MediaError(denied or f"{name} rejected the API key. Check it in Media settings.")
+    if res.status_code == 404 and missing_ok:
+        return None
     if res.status_code >= 400:
         raise MediaError(f"{name} returned {res.status_code}: {res.text.strip()[:300]}")
     return res.json() if res.content else None
@@ -389,10 +391,16 @@ async def wire(cfg: MediaConfig, ctx: RenderContext) -> str:
     async with _seerr(cfg) as c:
         await _call(c, JS, "POST", "/api/v1/settings/jellyfin",
                     json={"ip": host, "port": port, "useSsl": False, "urlBase": "", "externalHostname": cfg.jellyfin_url})
-        libraries = await _call(c, JS, "POST", "/api/v1/settings/jellyfin/library/sync")
-        for lib in libraries:
-            if not lib.get("enabled"):
-                await _call(c, JS, "PUT", f"/api/v1/settings/jellyfin/library/{lib['id']}", json={"enabled": True})
+        libraries = await _call(c, JS, "POST", "/api/v1/settings/jellyfin/library/sync", missing_ok=True)
+        if libraries is None:
+            # Jellyseerr 2.7 (the catalog image) syncs and enables through query parameters; Seerr has the routes.
+            libraries = await _call(c, JS, "GET", "/api/v1/settings/jellyfin/library", params={"sync": "true"})
+            await _call(c, JS, "GET", "/api/v1/settings/jellyfin/library",
+                        params={"enable": ",".join(lib["id"] for lib in libraries)})
+        else:
+            for lib in libraries:
+                if not lib.get("enabled"):
+                    await _call(c, JS, "PUT", f"/api/v1/settings/jellyfin/library/{lib['id']}", json={"enabled": True})
         done = [f"uses Jellyfin at {host}:{port} ({len(libraries)} libraries)"]
         for arr in ARR_ROOTS:
             if arr in ctx.active_allocations:

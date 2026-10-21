@@ -27,7 +27,8 @@ def servers(monkeypatch):
     """Fake Jellyfin (:8096), Jellyseerr (:5055), Radarr (:7878) and Sonarr (:8989).
     Returns the requests they received and a mutable 'mode'."""
     class Seen(list):
-        mode = {"jf_auth": True, "seerr_configured": False, "radarr_folders": [], "sonarr_existing": True}
+        mode = {"jf_auth": True, "seerr_configured": False, "radarr_folders": [], "sonarr_existing": True,
+                "seerr_2_7": False}
 
     seen = Seen()
 
@@ -85,8 +86,14 @@ def servers(monkeypatch):
             return httpx.Response(200, json={"results": [{"id": 1, "jellyfinUserId": "a" * 32}]})
         if path == "/api/v1/user/import-from-jellyfin":
             return httpx.Response(201, json=[{"id": 2}])
+        library = [{"id": "f" * 32, "name": "Movies", "enabled": False}]
         if path == "/api/v1/settings/jellyfin/library/sync":
-            return httpx.Response(200, json=[{"id": "f" * 32, "name": "Movies", "enabled": False}])
+            # Jellyseerr 2.7 has no sync route: it syncs through GET ...library?sync=true.
+            return httpx.Response(404) if seen.mode["seerr_2_7"] else httpx.Response(200, json=library)
+        if path.startswith("/api/v1/settings/jellyfin/library/") and seen.mode["seerr_2_7"]:
+            return httpx.Response(404)
+        if path == "/api/v1/settings/jellyfin/library" and seen.mode["seerr_2_7"]:
+            return httpx.Response(200, json=library)
         if path == "/api/v1/settings/radarr" and request.method == "GET":
             return httpx.Response(200, json=[])
         if path == "/api/v1/settings/sonarr" and request.method == "GET":
@@ -256,6 +263,17 @@ def test_wire_runs_first_setup_and_connects_the_arrs(client, nas, servers, fake_
     logins = sum(1 for r in servers if r.url.path == "/api/v1/auth/jellyfin")
     assert client.post("/api/media/wire", json={}).status_code == 200
     assert sum(1 for r in servers if r.url.path == "/api/v1/auth/jellyfin") == logins
+
+
+def test_wire_on_jellyseerr_2_7_syncs_libraries_with_query_params(client, nas, servers):
+    client.put("/api/media/config", json={"jellyseerr_api_key": "seerrkey"})
+    servers.mode.update(seerr_configured=True, seerr_2_7=True)
+    res = client.post("/api/media/wire", json={})
+    assert res.status_code == 200, res.text
+    assert "(1 libraries)" in res.json()["message"]
+    gets = [dict(r.url.params) for r in servers if r.url.path == "/api/v1/settings/jellyfin/library"]
+    assert gets == [{"sync": "true"}, {"enable": "f" * 32}]
+    assert not any(r.method == "PUT" and "/library/" in r.url.path for r in servers)
 
 
 def test_wire_needs_a_started_arr(client, nas, servers, fake_executor):
