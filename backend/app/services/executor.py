@@ -10,9 +10,11 @@ interface so it works the same for both kinds of node.
 All methods are blocking; call them from a worker thread (``asyncio.to_thread``
 or ``iterate_blocking``) when used from request handlers.
 """
+import base64
 import logging
 import os
 import queue
+import shlex
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -53,6 +55,17 @@ class Executor:
 
     def write_file(self, path: str, content: str, mode: int = 0o644) -> None:
         raise NotImplementedError
+
+    def read_file(self, path: str, max_bytes: int) -> bytes:
+        """Reads a (possibly binary) file. Raises FileNotFoundError, or ValueError when it is over max_bytes."""
+        q = shlex.quote(path)
+        result = self.run(f"test -f {q} && stat -c %s {q} && base64 < {q}", timeout=120)
+        if not result.ok:
+            raise FileNotFoundError(path)
+        size, _, data = result.stdout.partition("\n")
+        if int(size.strip() or 0) > max_bytes:
+            raise ValueError(f"{path} is larger than {max_bytes // 2**20} MB")
+        return base64.b64decode(data)
 
     def close(self) -> None:
         pass
@@ -134,6 +147,14 @@ class LocalExecutor(Executor):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
         os.chmod(target, mode)
+
+    def read_file(self, path: str, max_bytes: int) -> bytes:
+        target = Path(os.path.expanduser(path))
+        if not target.is_file():
+            raise FileNotFoundError(path)
+        if target.stat().st_size > max_bytes:
+            raise ValueError(f"{path} is larger than {max_bytes // 2**20} MB")
+        return target.read_bytes()
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +256,20 @@ class SSHExecutor(Executor):
             with sftp.file(path, "w") as f:
                 f.write(content)
             sftp.chmod(path, mode)
+        finally:
+            sftp.close()
+
+    def read_file(self, path: str, max_bytes: int) -> bytes:
+        sftp = self._client.open_sftp()
+        try:
+            try:
+                size = sftp.stat(path).st_size or 0
+            except IOError as e:
+                raise FileNotFoundError(path) from e
+            if size > max_bytes:
+                raise ValueError(f"{path} is larger than {max_bytes // 2**20} MB")
+            with sftp.file(path, "rb") as f:
+                return f.read()
         finally:
             sftp.close()
 
