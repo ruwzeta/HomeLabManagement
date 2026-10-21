@@ -649,7 +649,9 @@ def run_pytorch(cfg, out, reporter):
     log(f"device: {device}")
     checkpoint = None
     if kind != "train" or cfg.get("model_is_checkpoint"):
-        checkpoint = torch.load(cfg["model"], map_location="cpu", weights_only=False)
+        # weights_only: a checkpoint is plain tensors, lists and numbers, and a full unpickle
+        # would run any code hidden in a weights file picked from the node.
+        checkpoint = torch.load(cfg["model"], map_location="cpu", weights_only=True)
     layers = checkpoint["layers"] if checkpoint else cfg["layers"]
     input_shape = checkpoint["input_shape"] if checkpoint else cfg["input_shape"]
     net = build_network(layers, input_shape)

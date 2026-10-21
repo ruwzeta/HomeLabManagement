@@ -27,7 +27,7 @@ It is agentless: nodes are reached over **SSH**, and the machine running HomeOrc
 - **🔄 OS updates** — the Updates tab checks every Linux node (apt, dnf or pacman) for pending package updates, flags security updates, installs them with a live log, reboots when a kernel update needs it and waits for the node to come back, and keeps a history of every run. Per node you can hold back packages and pick a policy: manual, nightly check, or nightly check plus install in a weekly maintenance window with optional auto-reboot. Failures and security updates left for a week raise a Home Assistant notification.
 - **📚 Catalog + custom services** — built-ins for media, *arr, local LLMs, ML, databases, privacy and monitoring, plus **your own containers** added from the UI.
 - **⚡ Deployment** — generates `docker-compose.yml` + `.env` per node, deploys with a live terminal, `docker compose down` to stop, deployment history, and a zip export for GitOps / offline use.
-- **🛡️ Security** — optional API token, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
+- **🛡️ Security** — optional API token, cross-site and DNS-rebinding protection, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
 
 ### Built-in catalog
 
@@ -86,7 +86,8 @@ Set `HOMEORCH_SEED_DEMO=true` on an empty database to explore with the example 4
 | `HOMEORCH_REGISTER_LOCAL_NODE` | `true` | Register the local machine as a node on first start. |
 | `HOMEORCH_DATA_DIR` | `backend/data` | SQLite DB, generated secrets, SSH `known_hosts`. |
 | `HOMEORCH_SEED_DEMO` | `false` | Seed the example fleet. |
-| `HOMEORCH_CORS_ORIGINS` | `*` | Comma-separated allowed origins. |
+| `HOMEORCH_CORS_ORIGINS` | *(none)* | Extra origins allowed to call the API from a browser, comma-separated. HomeOrch's own origin and localhost are always allowed; requests from any other site are refused. |
+| `HOMEORCH_ALLOWED_HOSTS` | *(none)* | Without an API token, HomeOrch only answers on IP addresses, single-label names (`donnas-pc`) and `.local`/`.lan`/`.home`/`.home.arpa`/`.internal` names, which blocks DNS-rebinding attacks. List any other hostname you use here, or set a token. |
 | `HOMEORCH_COMMAND_TIMEOUT` | `30` | Seconds per remote command. |
 | `HOMEORCH_UPDATE_SCHEDULER` | `true` | Nightly OS update checks and installs in each node's window. Windows use the container's `TZ`. |
 

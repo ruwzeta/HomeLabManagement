@@ -1,5 +1,6 @@
 import asyncio
 import mimetypes
+import re
 import uuid
 from typing import List, Optional
 
@@ -23,6 +24,8 @@ from app.services.streaming import iterate_blocking
 router = APIRouter(prefix="/api/ml", tags=["ML Studio"])
 
 FINAL = ("succeeded", "failed", "cancelled")
+# Artifact types shown in the browser; anything else (HTML, SVG...) is only offered as a download.
+INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/json", "text/plain"}
 
 
 async def _require(table: str, item_id: str, what: str):
@@ -284,7 +287,17 @@ async def get_artifact(run_id: str, path: str, download: bool = False):
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:
         raise HTTPException(status_code=413, detail=str(e))
+    # Run folders are written by the training container, so a file's contents can't be trusted:
+    # only show types a browser can't execute inline (no HTML or SVG), and sandbox the rest.
     media = mimetypes.guess_type(path)[0] or "application/octet-stream"
-    name = path.rsplit("/", 1)[-1].replace('"', "")
-    disposition = "attachment" if download or not media.startswith(("image/", "text/", "application/json")) else "inline"
-    return Response(content=data, media_type=media, headers={"Content-Disposition": f'{disposition}; filename="{name}"'})
+    if media.startswith("text/"):
+        media = "text/plain"  # csv, yaml, logs - and html, which must never render
+    inline = not download and media in INLINE_TYPES
+    if not inline:
+        media = "application/octet-stream"
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", path.rsplit("/", 1)[-1]) or "file"
+    return Response(content=data, media_type=media, headers={
+        "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{name}"',
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    })

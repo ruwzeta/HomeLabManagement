@@ -250,7 +250,13 @@ def read_artifact(node: Node, run: MLRun, rel: str) -> bytes:
     if not SAFE_REL_PATH.match(rel) or ".." in parts or "" in parts:
         raise MLError("Invalid file path.")
     with ex.get_executor(node) as executor:
-        return executor.read_file(f"{run.output_dir}/{rel}", MAX_DOWNLOAD_BYTES)
+        # The training container writes this folder and could plant a symlink to, say,
+        # ~/.ssh/id_rsa on the node, so resolve links and stay inside the run folder.
+        root = executor.realpath(run.output_dir).rstrip("/")
+        target = executor.realpath(f"{run.output_dir}/{rel}")
+        if not target.startswith(root + "/"):
+            raise MLError("Invalid file path.")
+        return executor.read_file(target, MAX_DOWNLOAD_BYTES)
 
 
 def delete_run_files(node: Node, run: MLRun, image: str) -> None:

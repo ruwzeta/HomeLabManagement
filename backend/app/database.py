@@ -210,6 +210,12 @@ async def init_db() -> None:
         row = await cursor.fetchone()
         nodes_empty = bool(row and row["count"] == 0)
 
+    # The database holds SSH passwords, API keys and generated service secrets.
+    try:
+        os.chmod(settings.db_path, 0o600)
+    except OSError:
+        pass
+
     if nodes_empty and settings.seed_demo:
         await _seed_demo()
     elif nodes_empty and settings.register_local_node and os.name != "nt":

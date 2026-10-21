@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
+from app.security import browser_request_error
 from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, media, ml, nodes, planner, services, updates
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
@@ -54,9 +55,17 @@ app.add_middleware(
 @app.middleware("http")
 async def require_api_token(request: Request, call_next):
     path = request.url.path
+    if path.startswith("/api/") and request.method != "OPTIONS":
+        refused = browser_request_error(request.headers.get("origin"), request.headers.get("host", ""),
+                                        settings.cors_origins, settings.allowed_hosts, bool(settings.api_token))
+        if refused:
+            return JSONResponse(status_code=403, content={"detail": refused})
     if settings.api_token and path.startswith("/api/") and path != "/api/health" and request.method != "OPTIONS":
         auth = request.headers.get("authorization", "")
-        token = auth[7:] if auth.lower().startswith("bearer ") else request.query_params.get("token", "")
+        token = auth[7:] if auth.lower().startswith("bearer ") else ""
+        if not token and request.method == "GET":
+            # Downloads opened as plain links can't set a header.
+            token = request.query_params.get("token", "")
         if not secrets.compare_digest(token.encode(), settings.api_token.encode()):
             return JSONResponse(status_code=401, content={"detail": "Missing or invalid API token"})
     return await call_next(request)

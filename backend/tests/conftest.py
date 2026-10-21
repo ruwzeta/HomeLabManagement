@@ -7,6 +7,7 @@ from pathlib import Path
 os.environ.setdefault("HOMEORCH_DATA_DIR", tempfile.mkdtemp(prefix="homeorch-test-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import posixpath  # noqa: E402
 import re  # noqa: E402
 from typing import Callable, Dict, List, Optional, Tuple, Union  # noqa: E402
 
@@ -24,6 +25,7 @@ class FakeExecutor(ex.Executor):
         self.rules = rules
         self.commands: List[str] = []
         self.files: Dict[str, str] = {}
+        self.symlinks: Dict[str, str] = {}
 
     def _answer(self, command: str) -> ex.CommandResult:
         self.commands.append(command)
@@ -43,6 +45,9 @@ class FakeExecutor(ex.Executor):
 
     def write_file(self, path, content, mode=0o644):
         self.files[path] = content
+
+    def realpath(self, path):
+        return self.symlinks.get(path, posixpath.normpath(path))
 
 
 @pytest.fixture

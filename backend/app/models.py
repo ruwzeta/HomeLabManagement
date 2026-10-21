@@ -117,6 +117,12 @@ class ServiceTemplate(BaseModel):
     gpu_images: dict[GpuVendor, str] = {}
     builtin: bool = True
 
+    @field_validator("docs_url")
+    @classmethod
+    def _web_link_only(cls, v: Optional[str]) -> Optional[str]:
+        # Shown as a link in the UI, so no javascript: or data: URLs.
+        return v if v and re.match(r"^https?://", v, re.IGNORECASE) else None
+
 
 class ServiceAllocation(BaseModel):
     service_id: str
