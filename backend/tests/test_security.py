@@ -54,3 +54,11 @@ def test_service_docs_links_must_be_web_urls():
     base = {"id": "x", "name": "x", "image": "x", "category": "custom"}
     assert ServiceTemplate(**base, docs_url="javascript:alert(1)").docs_url is None
     assert ServiceTemplate(**base, docs_url="https://docs.example.com").docs_url == "https://docs.example.com"
+
+
+def test_loopback_dev_frontend_passes_cors(client):
+    res = client.options("/api/nodes", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET",
+                                                "Access-Control-Request-Headers": "authorization"})
+    assert res.status_code == 200 and res.headers["access-control-allow-origin"] == "http://localhost:5173"
+    res = client.options("/api/nodes", headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"})
+    assert "access-control-allow-origin" not in res.headers
