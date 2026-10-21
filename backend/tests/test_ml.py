@@ -236,6 +236,9 @@ def test_dataset_inspect_plan_and_run_lifecycle(demo_client, fake_executor):
     assert svg.headers["content-disposition"].startswith("attachment")
     fake.symlinks[f"{run['output_dir']}/train/key.png"] = "/home/homelab/.ssh/id_rsa"
     assert demo_client.get(f"/api/ml/runs/{run['id']}/files/train/key.png").status_code == 400
+    fake.symlinks[run["output_dir"]] = "/home/homelab/.ssh"  # the whole run folder swapped for a link
+    assert demo_client.get(f"/api/ml/runs/{run['id']}/files/train/results.png").status_code == 400
+    del fake.symlinks[run["output_dir"]]
 
     # A val run with the trained weights, then clean up with the files.
     val = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "val", "weights": f"run:{run['id']}"}).json()
