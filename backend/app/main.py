@@ -11,12 +11,13 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, nodes, planner, services, updates
+from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, ml, nodes, planner, services, updates
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
 from app.services.homeassistant import HomeAssistantError
 from app.services.host_agent import HostAgentError
 from app.services.llm import LLMError
+from app.services.ml import MLError
 from app.services import update_scheduler, update_service
 from app.services.os_updates import UpdateError
 
@@ -90,6 +91,11 @@ async def update_busy_handler(_: Request, exc: update_service.UpdateBusyError):
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
+@app.exception_handler(MLError)
+async def ml_error_handler(_: Request, exc: MLError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 @app.exception_handler(LLMError)
 async def llm_error_handler(_: Request, exc: LLMError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
@@ -105,6 +111,7 @@ app.include_router(llm.router)
 app.include_router(devservers.router)
 app.include_router(homeassistant.router)
 app.include_router(updates.router)
+app.include_router(ml.router)
 
 
 @app.get("/api/health")

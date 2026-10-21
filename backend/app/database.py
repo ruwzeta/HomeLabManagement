@@ -11,7 +11,8 @@ import aiosqlite
 
 from app.config import settings
 from app.models import (
-    DeploymentLog, Job, LLMEndpoint, Node, NodeUpdateState, ServiceAllocation, ServiceTemplate, UpdateRun,
+    DeploymentLog, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeUpdateState, ServiceAllocation,
+    ServiceTemplate, UpdateRun,
 )
 from app.services.catalog import BUILTIN_IDS, merge_catalog
 
@@ -45,6 +46,9 @@ NODE_COLUMNS = {
     "notes": "TEXT",
 }
 NODE_BOOL_FIELDS = {"has_gpu", "is_portainer_server"}
+
+
+ML_TABLES = {"ml_datasets": MLDataset, "ml_plans": MLPlan, "ml_runs": MLRun}
 
 
 def now_iso() -> str:
@@ -186,6 +190,14 @@ async def init_db() -> None:
                 data TEXT NOT NULL
             )
         """)
+        for table in ML_TABLES:
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                )
+            """)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -548,3 +560,38 @@ async def list_update_runs(node_id: Optional[str] = None, limit: int = 20) -> Li
     async with connect() as db:
         cursor = await db.execute(query, params)
         return [UpdateRun.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# ML Studio: datasets, plans and runs (one JSON document per row)
+# ---------------------------------------------------------------------------
+
+async def save_ml(table: str, item):
+    async with connect() as db:
+        await db.execute(
+            f"INSERT INTO {table} (id, created_at, data) VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (item.id, item.created_at, item.model_dump_json()),
+        )
+        await db.commit()
+    return item
+
+
+async def get_ml(table: str, item_id: str):
+    async with connect() as db:
+        cursor = await db.execute(f"SELECT data FROM {table} WHERE id = ?", (item_id,))
+        r = await cursor.fetchone()
+    return ML_TABLES[table].model_validate_json(r["data"]) if r else None
+
+
+async def list_ml(table: str) -> list:
+    async with connect() as db:
+        cursor = await db.execute(f"SELECT data FROM {table} ORDER BY created_at DESC")
+        return [ML_TABLES[table].model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def delete_ml(table: str, item_id: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+        await db.commit()
+        return cursor.rowcount > 0

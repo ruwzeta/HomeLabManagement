@@ -422,3 +422,201 @@ class NodeUpdateOverview(BaseModel):
 class PrepareUpdatesRequest(BaseModel):
     # Used once for the SSH session that installs the helper; never stored.
     sudo_password: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# ML Studio: datasets, model plans and runs (train / val / test / predict / export)
+# ---------------------------------------------------------------------------
+
+MLFramework = Literal["ultralytics", "pytorch"]
+# Ultralytics tasks, plus classify / regress for custom PyTorch networks.
+MLTask = Literal["detect", "segment", "classify", "pose", "obb", "regress"]
+DatasetFormat = Literal["yolo", "imagefolder", "csv"]
+MLRunKind = Literal["train", "val", "test", "predict", "export"]
+LayerType = Literal[
+    "linear", "conv2d", "maxpool2d", "avgpool2d", "adaptiveavgpool2d", "flatten", "relu", "leakyrelu",
+    "gelu", "silu", "sigmoid", "tanh", "softmax", "dropout", "batchnorm1d", "batchnorm2d",
+]
+# Absolute path on the node, or ./relative to its deploy dir. ':' would break `docker run -v`.
+NODE_PATH_PATTERN = r"^(/|\./)[^:\x00\n]*$"
+ULTRALYTICS_TASKS = ("detect", "segment", "classify", "pose", "obb")
+PYTORCH_TASKS = ("classify", "regress")
+
+
+class MLDatasetCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    node_id: str
+    path: str = Field(pattern=NODE_PATH_PATTERN, description="Dataset folder (or .csv file) on the node")
+    format: DatasetFormat = "yolo"
+    # YOLO only: data.yaml, relative to the dataset folder.
+    data_yaml: str = Field(default="data.yaml", pattern=r"^[^/:\x00\n][^:\x00\n]*$")
+    # CSV only: the column to predict.
+    target_column: Optional[str] = None
+    description: str = ""
+
+
+class DatasetInspection(BaseModel):
+    ok: bool
+    message: str = ""
+    checked_at: str
+    classes: list[str] = []
+    splits: dict[str, int] = {}  # images (or rows) per split
+    total: int = 0
+    columns: list[str] = []  # CSV header
+
+
+class MLDataset(MLDatasetCreate):
+    id: str
+    created_at: str
+    inspection: Optional[DatasetInspection] = None
+
+
+class LayerSpec(BaseModel):
+    type: LayerType
+    out_features: Optional[int] = Field(default=None, ge=1, le=1_000_000)  # linear
+    out_channels: Optional[int] = Field(default=None, ge=1, le=65536)  # conv2d
+    kernel_size: int = Field(default=3, ge=1, le=31)
+    stride: int = Field(default=1, ge=1, le=16)
+    padding: int = Field(default=0, ge=0, le=32)
+    output_size: int = Field(default=1, ge=1, le=512)  # adaptiveavgpool2d
+    p: float = Field(default=0.5, ge=0, lt=1)  # dropout
+
+
+class TrainParams(BaseModel):
+    epochs: int = Field(default=50, ge=1, le=10000)
+    imgsz: int = Field(default=640, ge=32, le=4096)
+    batch: int = Field(default=16, ge=-1, le=4096)  # -1: Ultralytics auto-batch
+    lr0: float = Field(default=0.01, gt=0, le=10)
+    optimizer: Literal["auto", "SGD", "Adam", "AdamW"] = "auto"
+    patience: int = Field(default=50, ge=0, le=10000)
+    workers: int = Field(default=4, ge=0, le=64)
+    seed: int = 0
+    cos_lr: bool = False
+    amp: bool = True
+    # Custom PyTorch: share of the data held out when the dataset has no val / test split.
+    val_fraction: float = Field(default=0.2, ge=0, lt=1)
+    test_fraction: float = Field(default=0.0, ge=0, lt=1)
+    # Any other Ultralytics train argument, e.g. {"mosaic": 0.5, "fliplr": 0.0, "cache": true}.
+    extra: dict[str, str | int | float | bool] = {}
+
+    @field_validator("extra")
+    @classmethod
+    def _valid_keys(cls, extra: dict) -> dict:
+        for key in extra:
+            if not re.match(r"^[a-z_][a-z0-9_]*$", key):
+                raise ValueError(f"Not a training argument name: {key!r}")
+        return extra
+
+
+class MLPlanCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+    framework: MLFramework = "ultralytics"
+    task: MLTask = "detect"
+    # Ultralytics: weights (yolo26n.pt) to fine-tune, or a model yaml (yolo26n.yaml) to train from scratch.
+    base_model: str = Field(default="yolo26n.pt", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.\-]*\.(pt|yaml|yml)$")
+    # Custom PyTorch: a sequential network and its input shape, e.g. [3, 64, 64] or [12] for 12 CSV features.
+    layers: list[LayerSpec] = []
+    input_shape: list[int] = []
+    dataset_id: Optional[str] = None
+    params: TrainParams = TrainParams()
+
+
+class MLPlan(MLPlanCreate):
+    id: str
+    created_at: str
+    updated_at: str
+
+
+class LayerShape(BaseModel):
+    index: int
+    type: str
+    output_shape: list[int]
+    params: int
+
+
+class NodeFit(BaseModel):
+    node_id: str
+    node_name: str
+    device: Literal["cuda", "cpu"]
+    gpu: str = ""
+    vram_gb: float = 0
+    fits: bool
+    score: float
+    reason: str
+
+
+class MLPlanCheck(BaseModel):
+    ok: bool
+    errors: list[str] = []
+    warnings: list[str] = []
+    params: Optional[int] = None
+    gflops: Optional[float] = None
+    est_train_vram_gb: Optional[float] = None
+    est_infer_vram_gb: Optional[float] = None
+    layers: list[LayerShape] = []
+    node_fits: list[NodeFit] = []
+    recommended_node_id: Optional[str] = None
+
+
+class SahiParams(BaseModel):
+    enabled: bool = False
+    slice_height: int = Field(default=640, ge=64, le=8192)
+    slice_width: int = Field(default=640, ge=64, le=8192)
+    overlap_height_ratio: float = Field(default=0.2, ge=0, lt=1)
+    overlap_width_ratio: float = Field(default=0.2, ge=0, lt=1)
+    # Also run the model on the whole image and merge, so large objects are not lost.
+    perform_standard_pred: bool = True
+    postprocess_type: Literal["GREEDYNMM", "NMM", "NMS"] = "GREEDYNMM"
+    postprocess_match_metric: Literal["IOS", "IOU"] = "IOS"
+    postprocess_match_threshold: float = Field(default=0.5, gt=0, le=1)
+
+
+class MLRunCreate(BaseModel):
+    plan_id: str
+    kind: MLRunKind
+    node_id: Optional[str] = None  # default: the dataset's node, else the plan check's recommendation
+    dataset_id: Optional[str] = None  # default: the plan's dataset
+    # None: the plan's base model; "run:<id>": best.pt of an earlier train run; or a .pt path on the node.
+    weights: Optional[str] = Field(default=None, pattern=r"^(run:[a-f0-9]{6,32}|(/|\./)[^:\x00\n]*)$")
+    # predict: image, folder or video on the node (or a .csv file for tabular networks)
+    source: Optional[str] = Field(default=None, pattern=NODE_PATH_PATTERN)
+    device: str = Field(default="auto", pattern=r"^(auto|cpu|all|\d+(,\d+)*)$")  # GPU indices on the node
+    imgsz: Optional[int] = Field(default=None, ge=32, le=8192)
+    conf: float = Field(default=0.25, ge=0, le=1)
+    iou: float = Field(default=0.7, gt=0, le=1)
+    sahi: SahiParams = SahiParams()
+    export_format: Literal["onnx", "torchscript", "openvino", "engine", "tflite", "coreml", "ncnn"] = "onnx"
+    image: Optional[str] = None  # override the container image
+    # Overrides of the plan's training parameters for this run only (epochs, batch...).
+    params: dict[str, str | int | float | bool] = {}
+
+
+MLRunStatus = Literal["pending", "running", "succeeded", "failed", "cancelled", "unknown"]
+
+
+class MLRun(MLRunCreate):
+    id: str
+    name: str
+    framework: MLFramework
+    task: MLTask
+    node_id: str
+    job_id: str
+    status: MLRunStatus = "pending"
+    created_at: str
+    finished_at: Optional[str] = None
+    output_dir: str  # on the node
+    device_used: str = "cpu"
+    epoch: Optional[int] = None
+    epochs: Optional[int] = None
+    metrics: dict[str, float] = {}
+    history: list[dict[str, float]] = []
+    per_class: list[dict[str, str | float | int]] = []
+    summary: str = ""
+    error: Optional[str] = None
+    result_loaded: bool = False
+
+
+class MLArtifact(BaseModel):
+    path: str  # relative to the run's output dir
+    size: int
