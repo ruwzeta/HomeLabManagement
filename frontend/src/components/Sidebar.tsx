@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
-  SquareTerminal, House, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight,
+  SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -107,6 +107,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { tab: 'ai', label: 'AI Lab', icon: BrainCircuit },
         { tab: 'ml', label: 'ML Studio', icon: Network },
         { tab: 'homeassistant', label: 'Home Assistant', icon: House },
+        { tab: 'media', label: 'Media', icon: Clapperboard },
       ],
     },
   ];

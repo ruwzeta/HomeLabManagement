@@ -24,6 +24,11 @@ import type {
   HomeAssistantVmAction,
   HomeAssistantUsbDevice,
   HomeAssistantEntity,
+  MediaConfig,
+  MediaStatus,
+  MediaRequest,
+  MediaRequestFilter,
+  MediaUser,
   NodeUpdateOverview,
   NodeUpdateState,
   UpdatePolicy,
@@ -291,6 +296,26 @@ export const api = {
   setupHomeAssistantCast: (knownHosts: string[]) =>
     json<{ message: string }>('/homeassistant/cast/setup', { method: 'POST', body: JSON.stringify({ known_hosts: knownHosts }) }),
   setupHomeAssistantWeather: () => json<{ message: string }>('/homeassistant/weather/setup', { method: 'POST' }),
+
+  // Media: Jellyfin + Jellyseerr
+  getMediaConfig: () => json<MediaConfig>('/media/config'),
+  saveMediaConfig: (cfg: MediaConfig) => json<MediaConfig>('/media/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getMediaStatus: () => json<MediaStatus>('/media/status'),
+  scanJellyfinLibrary: (libraryId?: string) =>
+    json<{ message: string }>(`/media/jellyfin/scan${libraryId ? `?library_id=${enc(libraryId)}` : ''}`, { method: 'POST' }),
+  setupJellyfinTranscoding: () => json<{ message: string }>('/media/jellyfin/transcoding', { method: 'POST' }),
+  getMediaUsers: () => json<{ users: MediaUser[]; jellyseerr_error: string | null }>('/media/users'),
+  createMediaUser: (name: string, password: string) =>
+    json<{ message: string }>('/media/users', { method: 'POST', body: JSON.stringify({ name, password }) }),
+  mediaUserAction: (userId: string, action: 'enable' | 'disable') =>
+    json<{ message: string }>(`/media/users/${enc(userId)}/${action}`, { method: 'POST' }),
+  importMediaUsers: (ids: string[]) =>
+    json<{ message: string }>('/media/users/import', { method: 'POST', body: JSON.stringify({ ids }) }),
+  getMediaRequests: (filter: MediaRequestFilter) => json<{ requests: MediaRequest[] }>(`/media/requests?filter=${filter}`),
+  mediaRequestAction: (id: number, action: 'approve' | 'decline') =>
+    json<{ message: string }>(`/media/requests/${id}/${action}`, { method: 'POST' }),
+  wireMedia: (username: string, password: string) =>
+    json<{ message: string }>('/media/wire', { method: 'POST', body: JSON.stringify({ username, password }) }),
   setLLMModelLoaded: (serviceId: string, name: string, loaded: boolean) =>
     json<{ message: string }>(`/llm/${enc(serviceId)}/models/${loaded ? 'load' : 'unload'}`, {
       method: 'POST',
