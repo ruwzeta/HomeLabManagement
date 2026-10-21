@@ -99,6 +99,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/updates` | Overview, `check-all`, per node `check`, `policy`, `prepare`, `apply`, `reboot`; `runs/{id}/stream` tails a background run; `history` |
 | `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `artifacts`, `files/{path}`) |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
+| `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
 
 When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. A `?token=` query parameter is also accepted for download links.
 
@@ -119,7 +120,13 @@ When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` requi
 - **Custom networks** are `nn.Sequential` models trained on class folders or CSV (inputs and regression targets are standardised; the scaling is stored in the checkpoint) and export to ONNX or TorchScript.
 - AMD and Intel GPUs run on the CPU image for now.
 
-## 8. Technology
+## 8. Media (Jellyfin + Jellyseerr)
+
+- **URLs** come from the planner: where `jellyfin` and `jellyseerr` are allocated, as `http://<node>:<host-port>`, unless overridden in the Media tab. Requests go over the services' REST APIs (`media.py`): Jellyfin with `Authorization: MediaBrowser Token=…`, Jellyseerr with `X-Api-Key`. Keys are stored in `app_settings` and never returned.
+- **Wire up** (`POST /api/media/wire`): with no Jellyseerr key yet, HomeOrch signs in to Jellyseerr with a Jellyfin admin login, running Jellyseerr's first-time setup if its media server is not configured, then reads the Jellyseerr API key from `/api/v1/settings/main`. The password is not stored. Then it points Jellyseerr at Jellyfin as Jellyseerr reaches it (`jellyfin:8096` on the same node, node IP otherwise), syncs and enables every library, and adds Radarr and Sonarr where they are placed. Their API keys are read over SSH from `<config volume>/config.xml`. A fresh Radarr/Sonarr gets a root folder (`/movies`, `/tv`), and an existing Jellyseerr entry only has its connection refreshed. It finishes setup and starts a full Jellyfin scan in Jellyseerr.
+- **Transcoding** sets Jellyfin's encoding options from the node's GPU vendor (NVENC, QSV or VA-API on `/dev/dri/renderD128`, H.264/HEVC decode). The device passthrough itself comes from compose generation.
+
+## 9. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.

@@ -383,6 +383,87 @@ export interface HomeAssistantStatus {
   };
 }
 
+export interface MediaConfig {
+  /** Empty: derived from where the planner placed the service. */
+  jellyfin_url: string;
+  jellyseerr_url: string;
+  /** Write-only: send a new key to replace it, or leave empty to keep the saved one. */
+  jellyfin_api_key?: string | null;
+  jellyseerr_api_key?: string | null;
+  has_jellyfin_api_key?: boolean;
+  has_jellyseerr_api_key?: boolean;
+}
+
+export interface JellyfinSession {
+  id: string;
+  user: string | null;
+  client: string | null;
+  device: string | null;
+  title: string | null;
+  progress: number | null; // percent
+  paused: boolean;
+  play_method: 'DirectPlay' | 'DirectStream' | 'Transcode';
+  hw_accel: string | null;
+  transcode_reasons: string[];
+}
+
+export interface JellyfinLibrary {
+  id: string;
+  name: string;
+  type: string;
+  locations: string[];
+  refreshing: boolean;
+}
+
+export interface MediaStatus {
+  jellyfin: {
+    url: string;
+    reachable: boolean;
+    error: string | null;
+    server_name?: string;
+    version?: string;
+    pending_restart?: boolean;
+    update_available?: boolean;
+    counts?: { movies: number; series: number; episodes: number };
+    libraries?: JellyfinLibrary[];
+    sessions?: JellyfinSession[];
+  };
+  jellyseerr: {
+    url: string;
+    reachable: boolean;
+    error: string | null;
+    version?: string;
+    update_available?: boolean;
+    initialized: boolean | null;
+    has_api_key?: boolean;
+    counts: { pending: number; approved: number; processing?: number; available?: number; total: number } | null;
+  };
+}
+
+export type MediaRequestFilter = 'pending' | 'approved' | 'processing' | 'available' | 'failed' | 'all';
+
+export interface MediaRequest {
+  id: number;
+  type: 'movie' | 'tv';
+  status: 'pending' | 'approved' | 'declined' | 'failed' | 'completed' | 'unknown';
+  title: string;
+  year: string | null;
+  poster: string | null;
+  requested_by: string | null;
+  created_at: string | null;
+  seasons: number[];
+}
+
+export interface MediaUser {
+  id: string;
+  name: string;
+  admin: boolean;
+  disabled: boolean;
+  last_active: string | null;
+  /** null when Jellyseerr could not be asked. */
+  in_jellyseerr: boolean | null;
+}
+
 export interface HomeAssistantEntity {
   entity_id: string;
   domain: string;

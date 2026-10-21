@@ -10,6 +10,7 @@ import { AILab } from './components/AILab';
 import { MLStudio } from './components/MLStudio';
 import { DevServers } from './components/DevServers';
 import { HomeAssistant } from './components/HomeAssistant';
+import { Media } from './components/Media';
 import { OsUpdates } from './components/OsUpdates';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
@@ -23,7 +24,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'catalog' | 'deploy';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -272,6 +273,8 @@ export function App() {
           {activeTab === 'ml' && <MLStudio nodes={nodes} />}
 
           {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
+
+          {activeTab === 'media' && <Media />}
 
           {activeTab === 'catalog' && (
             <ServiceCatalog
