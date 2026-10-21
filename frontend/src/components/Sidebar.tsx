@@ -56,6 +56,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   }, [collapsed]);
 
+  // The drawer is a phone-only state; drop it if the window widens past md so the desktop collapse applies.
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = () => mq.matches && setMobileOpen(false);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   useEffect(() => {
     if (!mobileOpen) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMobileOpen(false);
