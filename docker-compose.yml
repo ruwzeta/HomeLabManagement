@@ -20,6 +20,9 @@ services:
     environment:
       - TZ=${TZ:-Etc/UTC}
       - HOMEORCH_API_TOKEN=${HOMEORCH_API_TOKEN:-}
+      # Extra browser origins / hostnames HomeOrch accepts (see README).
+      - HOMEORCH_CORS_ORIGINS=${HOMEORCH_CORS_ORIGINS:-}
+      - HOMEORCH_ALLOWED_HOSTS=${HOMEORCH_ALLOWED_HOSTS:-}
       # LAN IP of this machine, used by other nodes / the browser to reach
       # services deployed here (inside a container it cannot be auto-detected).
       - HOMEORCH_LOCAL_HOSTNAME=${HOMEORCH_LOCAL_HOSTNAME:-}

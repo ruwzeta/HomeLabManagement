@@ -67,6 +67,13 @@ class Executor:
             raise ValueError(f"{path} is larger than {max_bytes // 2**20} MB")
         return base64.b64decode(data)
 
+    def realpath(self, path: str) -> str:
+        """The path with every symlink resolved. Raises FileNotFoundError if it doesn't exist."""
+        result = self.run(f"realpath -e -- {shlex.quote(path)}")
+        if not result.ok or not result.stdout.strip():
+            raise FileNotFoundError(path)
+        return result.stdout.strip()
+
     def close(self) -> None:
         pass
 
@@ -155,6 +162,12 @@ class LocalExecutor(Executor):
         if target.stat().st_size > max_bytes:
             raise ValueError(f"{path} is larger than {max_bytes // 2**20} MB")
         return target.read_bytes()
+
+    def realpath(self, path: str) -> str:
+        target = Path(os.path.expanduser(path))
+        if not target.exists():
+            raise FileNotFoundError(path)
+        return str(target.resolve())
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +283,17 @@ class SSHExecutor(Executor):
                 raise ValueError(f"{path} is larger than {max_bytes // 2**20} MB")
             with sftp.file(path, "rb") as f:
                 return f.read()
+        finally:
+            sftp.close()
+
+    def realpath(self, path: str) -> str:
+        sftp = self._client.open_sftp()
+        try:
+            resolved = sftp.normalize(path)  # the server's realpath(), so symlinks are followed
+            sftp.stat(resolved)
+            return resolved
+        except IOError as e:
+            raise FileNotFoundError(path) from e
         finally:
             sftp.close()
 

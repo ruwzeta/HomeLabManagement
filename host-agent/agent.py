@@ -23,6 +23,7 @@ Only dependency: psutil.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import platform
@@ -120,6 +121,18 @@ FRAMEWORKS = [
 ]
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def _trusted_host_name(name: str) -> bool:
+    """IP addresses and names a DNS-rebinding attacker can't control."""
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name in LOOPBACK or "." not in name or name.endswith((".internal", ".local", ".lan", ".localhost"))
 
 
 def detect_framework(cmd: str, name: str) -> str:
@@ -544,11 +557,22 @@ class Handler(BaseHTTPRequestHandler):
         given = auth[7:] if auth.lower().startswith("bearer ") else ""
         return secrets.compare_digest(given.encode(), self.token.encode())
 
+    def _from_browser(self) -> bool:
+        """HomeOrch calls the agent server-to-server and never sends these. A browser always
+        does, so a web page (including one using DNS rebinding) can't reach the agent."""
+        if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        name = host[1:].split("]", 1)[0] if host.startswith("[") else host.rsplit(":", 1)[0]
+        return not _trusted_host_name(name)
+
     def _dispatch(self, method: str) -> None:
         url = urlparse(self.path)
         parts = [p for p in url.path.split("/") if p]
         query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
+            if self._from_browser():
+                raise ApiError(403, "The host agent only accepts requests from HomeOrch, not from a browser")
             if parts == ["health"] and method == "GET":
                 return self._send(200, {"status": "ok", "version": VERSION, "hostname": socket.gethostname(),
                                         "platform": platform.system(), "platform_release": platform.release(),

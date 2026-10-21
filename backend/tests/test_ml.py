@@ -228,6 +228,17 @@ def test_dataset_inspect_plan_and_run_lifecycle(demo_client, fake_executor):
     img = demo_client.get(f"/api/ml/runs/{run['id']}/files/train/results.png")
     assert img.status_code == 200 and img.content == png and img.headers["content-type"] == "image/png"
     assert demo_client.get(f"/api/ml/runs/{run['id']}/files/../../etc/passwd").status_code in (400, 404)
+    # Files the container wrote are untrusted: HTML is never rendered, and symlinks can't leave the run folder.
+    page = demo_client.get(f"/api/ml/runs/{run['id']}/files/train/report.html")
+    assert page.headers["content-type"].startswith("text/plain") and "sandbox" in page.headers["content-security-policy"]
+    svg = demo_client.get(f"/api/ml/runs/{run['id']}/files/train/plot.svg")
+    assert svg.headers["content-type"] == "application/octet-stream"
+    assert svg.headers["content-disposition"].startswith("attachment")
+    fake.symlinks[f"{run['output_dir']}/train/key.png"] = "/home/homelab/.ssh/id_rsa"
+    assert demo_client.get(f"/api/ml/runs/{run['id']}/files/train/key.png").status_code == 400
+    fake.symlinks[run["output_dir"]] = "/home/homelab/.ssh"  # the whole run folder swapped for a link
+    assert demo_client.get(f"/api/ml/runs/{run['id']}/files/train/results.png").status_code == 400
+    del fake.symlinks[run["output_dir"]]
 
     # A val run with the trained weights, then clean up with the files.
     val = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "val", "weights": f"run:{run['id']}"}).json()

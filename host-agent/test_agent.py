@@ -53,9 +53,10 @@ def api(tmp_path, monkeypatch):
     server = agent.make_server("127.0.0.1", port, TOKEN, state)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def call(method, path, body=None, token=TOKEN, raw=False):
+    def call(method, path, body=None, token=TOKEN, raw=False, headers=None):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
-                                     data=json.dumps(body).encode() if body is not None else None)
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers=headers or {})
         if token:
             req.add_header("Authorization", f"Bearer {token}")
         if body is not None:
@@ -91,6 +92,16 @@ def test_health_needs_no_token_but_servers_do(api):
     assert status == 401
     status, _ = api("GET", "/servers", token="wrong")
     assert status == 401
+
+
+def test_browser_requests_are_refused_even_with_the_token(api):
+    profile = {"name": "x", "cwd": "/tmp", "command": "true"}
+    for headers in ({"Origin": "https://evil.example.com"}, {"Sec-Fetch-Site": "cross-site"},
+                    {"Host": "rebind.attacker.net:8765"}):
+        status, data = api("POST", "/profiles", profile, headers=headers)
+        assert status == 403, headers
+    status, _ = api("GET", "/servers", headers={"Host": "host.docker.internal:8765"})
+    assert status == 200
 
 
 def test_detects_dev_server_grouped_under_launcher(api, adhoc_server, tmp_path):

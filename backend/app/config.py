@@ -35,7 +35,12 @@ class Settings(BaseModel):
     compose_output_dir: Path = COMPOSE_OUTPUT_DIR
     # Persisted SSH host keys (trust-on-first-use; a changed key is rejected).
     known_hosts_path: Path = DATA_DIR / "known_hosts"
-    cors_origins: list[str] = _env_list("HOMEORCH_CORS_ORIGINS", ["*"])
+    # Extra origins allowed to call the API from a browser. HomeOrch's own origin and
+    # loopback origins (the Vite dev server) are always allowed; "*" allows any site.
+    cors_origins: list[str] = [o.rstrip("/") for o in _env_list("HOMEORCH_CORS_ORIGINS", [])]
+    # Without an API token, only these hostnames (plus IP addresses, single-label names and
+    # .local/.lan/.home/.home.arpa/.internal names) may be used to reach HomeOrch.
+    allowed_hosts: list[str] = _env_list("HOMEORCH_ALLOWED_HOSTS", [])
 
     # When set, every /api request must carry `Authorization: Bearer <token>`.
     api_token: str | None = os.environ.get("HOMEORCH_API_TOKEN") or None
