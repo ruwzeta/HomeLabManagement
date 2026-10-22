@@ -101,7 +101,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
 
-When `HOMEORCH_API_TOKEN` is set, all `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. A `?token=` query parameter is also accepted on GET requests, for download links.
+All `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. The token is `HOMEORCH_API_TOKEN`, or one generated on first start and kept in `<data dir>/api_token` (mode 0600). A `?token=` query parameter is also accepted on GET requests, for download links.
 
 Independently of the token, `app/security.py` refuses browser requests from other sites (an `Origin` that isn't HomeOrch's own, localhost, or listed in `HOMEORCH_CORS_ORIGINS`) and, when no token is set, requests whose `Host` is a public DNS name not listed in `HOMEORCH_ALLOWED_HOSTS` (DNS rebinding). The host agent refuses anything that looks like a browser request (`Origin` / `Sec-Fetch-Site` headers, or a public `Host`). ML artifacts are served with `nosniff` and a sandboxing CSP, only raster images, JSON and plain text are shown inline, and symlinks in a run folder can't point outside it.
 
