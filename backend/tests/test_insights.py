@@ -265,13 +265,15 @@ def test_container_restarts_counted_before_bucketing_and_kept_in_rollups(client)
     node = add_node(client)
     hour = 1_800_000_000 // 3600 * 3600
     rows = [{"node_id": node["id"], "name": name, "ts": hour + t, "restart_count": c}
-            for name, series in {"web": [(0, 0), (60, 5), (300, 5)], "db": [(0, 10), (60, 0), (120, 1)]}.items()
+            for name, series in {"web": [(0, 0), (60, 5), (300, 5)], "db": [(0, 10), (60, 0), (120, 1)],
+                                   "gap": [(0, 0), (60, None), (120, 5)]}.items()
             for t, c in series]
     asyncio.run(db.save_samples([], rows))
     by_name = {s.name: s for s in asyncio.run(insights.container_history(node["id"], "24h", now=hour + 600))}
     assert by_name["web"].restarts == 5  # the rise sits inside the first 5-minute bucket
     assert by_name["db"].restarts == 1  # recreated (10 -> 0), then one restart
+    assert by_name["gap"].restarts == 5  # a sample without a count is skipped, not compared with
 
     asyncio.run(db.roll_up_hours(hour, hour + 3600))
     by_name = {s.name: s for s in asyncio.run(insights.container_history(node["id"], "7d", now=hour + 7200))}
-    assert by_name["web"].restarts == 5 and by_name["db"].restarts == 1
+    assert by_name["web"].restarts == 5 and by_name["db"].restarts == 1 and by_name["gap"].restarts == 5

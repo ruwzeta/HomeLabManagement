@@ -647,13 +647,21 @@ async def delete_ml(table: str, item_id: str) -> bool:
 # Insights: metric samples (per minute), hourly averages, alert events
 # ---------------------------------------------------------------------------
 
-# Raw container samples with the restarts since the previous sample of the same container
-# (rises only: a drop means the container was recreated). Parameters: from ts, until ts.
+# Raw container samples with the restarts since the previous known restart count of the same
+# container (rises only: a drop means the container was recreated; samples without a count are
+# skipped). Parameters: from ts, until ts, twice.
 _RAW_WITH_RESTARTS = f"""
-    SELECT node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restart_count,
-           MAX(0, COALESCE(restart_count - LAG(restart_count) OVER w, 0)) AS restarts
-    FROM container_samples WHERE ts >= ? AND ts < ?
-    WINDOW w AS (PARTITION BY node_id, name ORDER BY ts)
+    SELECT s.node_id AS node_id, s.name AS name, s.ts AS ts,
+           {', '.join(f's.{c} AS {c}' for c in CONTAINER_METRIC_COLUMNS)},
+           s.restart_count AS restart_count, COALESCE(d.restarts, 0) AS restarts
+    FROM container_samples s
+    LEFT JOIN (
+        SELECT node_id, name, ts,
+               MAX(0, COALESCE(restart_count - LAG(restart_count) OVER w, 0)) AS restarts
+        FROM container_samples WHERE ts >= ? AND ts < ? AND restart_count IS NOT NULL
+        WINDOW w AS (PARTITION BY node_id, name ORDER BY ts)
+    ) d ON d.node_id = s.node_id AND d.name = s.name AND d.ts = s.ts
+    WHERE s.ts >= ? AND s.ts < ?
 """
 # How far before a window to read, so its first sample has a previous one to compare with.
 RESTART_LOOKBACK = 3600
@@ -696,7 +704,7 @@ async def roll_up_hours(since_ts: int, until_ts: int) -> None:
             f"(node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restart_count, restarts) "
             f"SELECT node_id, name, (ts / 3600) * 3600, {ctr_avgs}, MAX(restart_count), SUM(restarts) "
             f"FROM ({_RAW_WITH_RESTARTS}) WHERE ts >= ? AND ts < ? GROUP BY node_id, name, ts / 3600",
-            (since_ts - RESTART_LOOKBACK, until_ts, since_ts, until_ts),
+            (since_ts - RESTART_LOOKBACK, until_ts, since_ts - RESTART_LOOKBACK, until_ts, since_ts, until_ts),
         )
         await db.commit()
 
@@ -741,7 +749,7 @@ async def container_series(node_id: str, since_ts: int, bucket: int, hourly: boo
         source, params = "container_samples_hourly", []
     else:
         source = f"({_RAW_WITH_RESTARTS})"
-        params = [since_ts - RESTART_LOOKBACK, 2 ** 62]
+        params = [since_ts - RESTART_LOOKBACK, 2 ** 62] * 2
     async with connect() as db:
         cursor = await db.execute(
             f"SELECT name, (ts / ?) * ? AS ts, {avgs}, SUM(restarts) AS restarts FROM {source} "
