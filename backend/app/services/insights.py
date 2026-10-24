@@ -364,19 +364,19 @@ async def container_history(node_id: str, range_: MetricRange, now: Optional[flo
     """The busiest containers on a node (by average CPU, then memory) with their series."""
     since, bucket, hourly = _since(range_, now)
     by_name: Dict[str, ContainerMetricSeries] = {}
-    restart_maxes: Dict[str, List[Optional[float]]] = {}
+    restarts: Dict[str, int] = {}
     for r in await db.container_series(node_id, since, bucket, hourly):
         series = by_name.setdefault(r["name"], ContainerMetricSeries(name=r["name"]))
         series.points.append(ContainerMetricPoint(**_rounded(
             {k: r[k] for k in ("ts", "cpu_percent", "mem_mb", "net_rx_bps", "net_tx_bps")})))
-        restart_maxes.setdefault(r["name"], []).append(r["restart_max"])
+        restarts[r["name"]] = restarts.get(r["name"], 0) + int(r["restarts"] or 0)
 
     for name, series in by_name.items():
         cpus = [p.cpu_percent for p in series.points if p.cpu_percent is not None]
         mems = [p.mem_mb for p in series.points if p.mem_mb is not None]
         series.avg_cpu_percent = round(sum(cpus) / len(cpus), 1) if cpus else None
         series.avg_mem_mb = round(sum(mems) / len(mems), 1) if mems else None
-        series.restarts = db.count_restarts(restart_maxes.get(name, []))
+        series.restarts = restarts.get(name, 0)
     ranked = sorted(by_name.values(), key=lambda s: (-(s.avg_cpu_percent or 0), -(s.avg_mem_mb or 0), s.name))
     return ranked[:limit]
 

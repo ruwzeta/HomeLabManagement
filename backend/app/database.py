@@ -224,7 +224,7 @@ async def init_db() -> None:
                     name TEXT NOT NULL,
                     ts INTEGER NOT NULL,
                     {container_metric_cols},
-                    restart_count INTEGER,
+                    restart_count INTEGER,{" restarts INTEGER NOT NULL DEFAULT 0," if table.endswith("hourly") else ""}
                     PRIMARY KEY (node_id, name, ts)
                 )
             """)
@@ -647,6 +647,18 @@ async def delete_ml(table: str, item_id: str) -> bool:
 # Insights: metric samples (per minute), hourly averages, alert events
 # ---------------------------------------------------------------------------
 
+# Raw container samples with the restarts since the previous sample of the same container
+# (rises only: a drop means the container was recreated). Parameters: from ts, until ts.
+_RAW_WITH_RESTARTS = f"""
+    SELECT node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restart_count,
+           MAX(0, COALESCE(restart_count - LAG(restart_count) OVER w, 0)) AS restarts
+    FROM container_samples WHERE ts >= ? AND ts < ?
+    WINDOW w AS (PARTITION BY node_id, name ORDER BY ts)
+"""
+# How far before a window to read, so its first sample has a previous one to compare with.
+RESTART_LOOKBACK = 3600
+
+
 async def save_samples(node_rows: List[Dict], container_rows: List[Dict]) -> None:
     node_cols = ["node_id", "ts", "reachable", *NODE_METRIC_COLUMNS]
     ctr_cols = ["node_id", "name", "ts", *CONTAINER_METRIC_COLUMNS, "restart_count"]
@@ -681,10 +693,10 @@ async def roll_up_hours(since_ts: int, until_ts: int) -> None:
         )
         await db.execute(
             f"INSERT OR REPLACE INTO container_samples_hourly "
-            f"(node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restart_count) "
-            f"SELECT node_id, name, (ts / 3600) * 3600, {ctr_avgs}, MAX(restart_count) FROM container_samples "
-            "WHERE ts >= ? AND ts < ? GROUP BY node_id, name, ts / 3600",
-            (since_ts, until_ts),
+            f"(node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restart_count, restarts) "
+            f"SELECT node_id, name, (ts / 3600) * 3600, {ctr_avgs}, MAX(restart_count), SUM(restarts) "
+            f"FROM ({_RAW_WITH_RESTARTS}) WHERE ts >= ? AND ts < ? GROUP BY node_id, name, ts / 3600",
+            (since_ts - RESTART_LOOKBACK, until_ts, since_ts, until_ts),
         )
         await db.commit()
 
@@ -723,14 +735,18 @@ async def node_series(node_id: str, since_ts: int, bucket: int, hourly: bool) ->
 
 
 async def container_series(node_id: str, since_ts: int, bucket: int, hourly: bool) -> List[Dict]:
-    table = "container_samples_hourly" if hourly else "container_samples"
+    """Per container and bucket: averages and the restarts in that bucket (``restarts``)."""
     avgs = ", ".join(f"AVG({c}) AS {c}" for c in CONTAINER_METRIC_COLUMNS)
+    if hourly:
+        source, params = "container_samples_hourly", []
+    else:
+        source = f"({_RAW_WITH_RESTARTS})"
+        params = [since_ts - RESTART_LOOKBACK, 2 ** 62]
     async with connect() as db:
         cursor = await db.execute(
-            f"SELECT name, (ts / ?) * ? AS ts, {avgs}, "
-            f"MAX(restart_count) AS restart_max FROM {table} "
+            f"SELECT name, (ts / ?) * ? AS ts, {avgs}, SUM(restarts) AS restarts FROM {source} "
             "WHERE node_id = ? AND ts >= ? GROUP BY name, ts / ? ORDER BY name, ts",
-            (bucket, bucket, node_id, since_ts, bucket),
+            (bucket, bucket, *params, node_id, since_ts, bucket),
         )
         return [dict(r) for r in await cursor.fetchall()]
 

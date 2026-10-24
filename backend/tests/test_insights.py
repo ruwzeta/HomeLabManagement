@@ -257,3 +257,21 @@ def test_failed_metrics_command_counts_as_unreachable(client, fake_executor):
     from app import database as db
     sample = insights.sample_node(asyncio.run(db.get_node_by_id(node["id"])))
     assert sample.metrics.reachable is False and "timed out" in sample.metrics.error
+
+
+def test_container_restarts_counted_before_bucketing_and_kept_in_rollups(client):
+    from app import database as db
+
+    node = add_node(client)
+    hour = 1_800_000_000 // 3600 * 3600
+    rows = [{"node_id": node["id"], "name": name, "ts": hour + t, "restart_count": c}
+            for name, series in {"web": [(0, 0), (60, 5), (300, 5)], "db": [(0, 10), (60, 0), (120, 1)]}.items()
+            for t, c in series]
+    asyncio.run(db.save_samples([], rows))
+    by_name = {s.name: s for s in asyncio.run(insights.container_history(node["id"], "24h", now=hour + 600))}
+    assert by_name["web"].restarts == 5  # the rise sits inside the first 5-minute bucket
+    assert by_name["db"].restarts == 1  # recreated (10 -> 0), then one restart
+
+    asyncio.run(db.roll_up_hours(hour, hour + 3600))
+    by_name = {s.name: s for s in asyncio.run(insights.container_history(node["id"], "7d", now=hour + 7200))}
+    assert by_name["web"].restarts == 5 and by_name["db"].restarts == 1

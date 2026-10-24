@@ -108,11 +108,17 @@ export const Logs: React.FC<{ nodes: Node[]; initialNodeId?: string; initialCont
     }
   }, [nodeId, container, tail, stopFollowing]);
 
-  // Logs are fetched on request only: picking a container loads its recent lines once.
+  // Logs are fetched on request only: picking a container (or a node, once its container list
+  // is in) loads its recent lines once per target.
+  const autoLoaded = useRef('');
   useEffect(() => {
-    if (container) load();
+    const target = `${nodeId}/${container}`;
+    if (!container || listing || autoLoaded.current === target) return;
+    if (!containers.some((c) => c.name === container)) return;
+    autoLoaded.current = target;
+    load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [container]);
+  }, [nodeId, container, listing, containers]);
 
   const follow = async () => {
     if (following) {
