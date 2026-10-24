@@ -231,3 +231,29 @@ def test_uptime_weighs_rolled_up_hours_by_their_samples(client, fake_executor):
     stats = asyncio.run(db.node_overview(hour))[node["id"]]
     assert round(stats["uptime"], 3) == round(30 / 90, 3)
     assert stats["avg_cpu"] == 20.0
+
+
+def test_rollup_backfills_hours_left_while_stopped(client):
+    from app import database as db
+
+    client.delete("/api/nodes/node-local")
+    node = add_node(client)
+    hour = 1_800_000_000 // 3600 * 3600
+    samples = [{"node_id": node["id"], "ts": hour + 60 * i, "reachable": 1.0,
+                "cpu_percent": 100.0 if i == 0 else 0.0} for i in range(30)]
+    asyncio.run(db.save_samples(samples, []))
+    asyncio.run(insights.housekeeping(hour + 1800))  # rolls up the (unfinished) previous hours only
+    # HomeOrch was off for 5 hours; the half hour sampled before it stopped must still be rolled up.
+    asyncio.run(insights.housekeeping(hour + 6 * 3600 + 10))
+    rows = asyncio.run(db.node_series(node["id"], hour, 3600, True))
+    assert [r["ts"] for r in rows] == [hour]
+    stats = asyncio.run(db.node_overview(hour))[node["id"]]
+    assert stats["peak_cpu"] == 100.0  # the hourly maximum, not the hour's average
+
+
+def test_failed_metrics_command_counts_as_unreachable(client, fake_executor):
+    node = add_node(client)
+    fake_executor([(r"/proc/loadavg", CommandResult(-1, "", "Command timed out"))])
+    from app import database as db
+    sample = insights.sample_node(asyncio.run(db.get_node_by_id(node["id"])))
+    assert sample.metrics.reachable is False and "timed out" in sample.metrics.error

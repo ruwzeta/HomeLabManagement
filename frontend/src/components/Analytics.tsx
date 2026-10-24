@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   RefreshCw,
@@ -79,8 +79,12 @@ export const Analytics: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   const days = RANGES.find((r) => r.id === range)!.days;
+  // Each refresh takes a number; a response that arrives after a newer refresh started
+  // (another node or range picked meanwhile) is dropped.
+  const generation = useRef(0);
 
   const refresh = useCallback(async () => {
+    const mine = ++generation.current;
     setError(null);
     try {
       const [s, a, h, c] = await Promise.all([
@@ -89,15 +93,16 @@ export const Analytics: React.FC<{
         nodeId ? api.getNodeHistory(nodeId, range) : Promise.resolve(null),
         nodeId ? api.getContainerHistory(nodeId, range, 15) : Promise.resolve([]),
       ]);
+      if (mine !== generation.current) return;
       setSummary(s);
       setAlerts(a);
       setHistory(h);
       setContainers(c);
       onAlertCount?.(a.filter((x) => !x.resolved_at).length);
     } catch (err: any) {
-      setError(err.message || 'Failed to load analytics');
+      if (mine === generation.current) setError(err.message || 'Failed to load analytics');
     } finally {
-      setLoading(false);
+      if (mine === generation.current) setLoading(false);
     }
   }, [days, nodeId, range, onAlertCount]);
 
@@ -111,7 +116,12 @@ export const Analytics: React.FC<{
     api.getAlertSettings().then(setSettings).catch(() => undefined);
   }, []);
 
-  useEffect(() => setFocus(null), [nodeId]);
+  useEffect(() => {
+    // Until the new node's data arrives, show nothing rather than the previous node's.
+    setFocus(null);
+    setHistory(null);
+    setContainers([]);
+  }, [nodeId]);
 
   const saveSettings = async () => {
     if (!settings) return;

@@ -211,7 +211,7 @@ async def init_db() -> None:
                     node_id TEXT NOT NULL,
                     ts INTEGER NOT NULL,
                     reachable REAL NOT NULL,
-                    {node_metric_cols},{" samples INTEGER NOT NULL DEFAULT 1," if table.endswith("hourly") else ""}
+                    {node_metric_cols},{" cpu_max REAL, samples INTEGER NOT NULL DEFAULT 1," if table.endswith("hourly") else ""}
                     PRIMARY KEY (node_id, ts)
                 )
             """)
@@ -672,8 +672,10 @@ async def roll_up_hours(since_ts: int, until_ts: int) -> None:
     ctr_avgs = ", ".join(f"AVG({c})" for c in CONTAINER_METRIC_COLUMNS)
     async with connect() as db:
         await db.execute(
-            f"INSERT OR REPLACE INTO node_samples_hourly (node_id, ts, reachable, {', '.join(NODE_METRIC_COLUMNS)}, samples) "
-            f"SELECT node_id, (ts / 3600) * 3600, AVG(reachable), {node_avgs}, COUNT(*) FROM node_samples "
+            f"INSERT OR REPLACE INTO node_samples_hourly "
+            f"(node_id, ts, reachable, {', '.join(NODE_METRIC_COLUMNS)}, cpu_max, samples) "
+            f"SELECT node_id, (ts / 3600) * 3600, AVG(reachable), {node_avgs}, MAX(cpu_percent), COUNT(*) "
+            "FROM node_samples "
             "WHERE ts >= ? AND ts < ? GROUP BY node_id, ts / 3600",
             (since_ts, until_ts),
         )
@@ -685,6 +687,13 @@ async def roll_up_hours(since_ts: int, until_ts: int) -> None:
             (since_ts, until_ts),
         )
         await db.commit()
+
+
+async def last_rolled_hour() -> Optional[int]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT MAX(ts) AS ts FROM node_samples_hourly")
+        r = await cursor.fetchone()
+    return r["ts"] if r else None
 
 
 async def prune_samples(raw_before: int, hourly_before: int) -> None:
@@ -735,12 +744,13 @@ async def node_overview(since_ts: int) -> Dict[str, Dict]:
         rolled_until = max((await cursor.fetchone())["t"], since_ts)
         cursor = await db.execute(
             """
-            SELECT node_id, {uptime} AS uptime, {cpu} AS avg_cpu, MAX(cpu_percent) AS peak_cpu, {mem} AS avg_mem
+            SELECT node_id, {uptime} AS uptime, {cpu} AS avg_cpu, MAX(cpu_peak) AS peak_cpu, {mem} AS avg_mem
             FROM (
-                SELECT node_id, reachable, cpu_percent, mem_used_mb, mem_total_mb, samples AS w
+                SELECT node_id, reachable, cpu_percent, COALESCE(cpu_max, cpu_percent) AS cpu_peak,
+                       mem_used_mb, mem_total_mb, samples AS w
                 FROM node_samples_hourly WHERE ts >= ?
                 UNION ALL
-                SELECT node_id, reachable, cpu_percent, mem_used_mb, mem_total_mb, 1 AS w
+                SELECT node_id, reachable, cpu_percent, cpu_percent, mem_used_mb, mem_total_mb, 1 AS w
                 FROM node_samples WHERE ts >= ?
             ) GROUP BY node_id
             """.format(

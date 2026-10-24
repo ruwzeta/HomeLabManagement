@@ -108,6 +108,10 @@ def sample_node(node: Node) -> NodeSample:
         with ex.get_executor(node, timeout=5) as executor:
             result = executor.run(docker_ops._metrics_script(node), timeout=15)
             metrics = docker_ops.parse_metrics(node.id, result.stdout)
+            if not result.ok and metrics.mem_total_mb is None:
+                # Connected, but the command failed or timed out: no metrics is not "up".
+                error = (result.stderr or result.stdout).strip()[:300] or f"exit code {result.exit_code}"
+                return NodeSample(HostMetrics(node_id=node.id, reachable=False, error=error))
             containers: List[dict] = []
             try:
                 containers = parse_container_section(executor.run(_CONTAINER_SCRIPT, timeout=30).stdout)
@@ -207,8 +211,11 @@ async def housekeeping(now: Optional[float] = None) -> None:
     now = now or time.time()
     hour = int(now) // 3600 * 3600
     if _last_rollup_hour != hour:
-        # The last two complete hours, so an hour finished while HomeOrch was busy is still covered.
-        await db.roll_up_hours(hour - 2 * 3600, hour)
+        # From the last hour already rolled up (re-done, as it may have been partial), so hours
+        # left behind while HomeOrch was stopped are covered too.
+        last = await db.last_rolled_hour()
+        since = int(now - RAW_RETENTION.total_seconds()) if last is None else min(last, hour - 3600)
+        await db.roll_up_hours(since, hour)
         _last_rollup_hour = hour
     if now - _last_prune >= 3600:
         await db.prune_samples(int(now - RAW_RETENTION.total_seconds()),
