@@ -718,3 +718,109 @@ export interface MLArtifact {
   path: string;
   size: number;
 }
+
+// ---------------------------------------------------------------------------
+// Insights: metric history and alerts
+// ---------------------------------------------------------------------------
+
+export type MetricRange = '1h' | '24h' | '7d' | '30d';
+
+export interface NodeMetricPoint {
+  ts: number;
+  reachable: number;
+  cpu_percent: number | null;
+  load_1: number | null;
+  mem_used_mb: number | null;
+  mem_total_mb: number | null;
+  disk_used_gb: number | null;
+  disk_total_gb: number | null;
+  net_rx_bps: number | null;
+  net_tx_bps: number | null;
+  gpu_percent: number | null;
+  gpu_mem_used_mb: number | null;
+  gpu_temp_c: number | null;
+  containers_running: number | null;
+}
+
+export interface NodeMetricSeries {
+  node_id: string;
+  range: MetricRange;
+  bucket_seconds: number;
+  points: NodeMetricPoint[];
+}
+
+export interface ContainerMetricPoint {
+  ts: number;
+  cpu_percent: number | null;
+  mem_mb: number | null;
+  net_rx_bps: number | null;
+  net_tx_bps: number | null;
+}
+
+export interface ContainerMetricSeries {
+  name: string;
+  avg_cpu_percent: number | null;
+  avg_mem_mb: number | null;
+  restarts: number;
+  points: ContainerMetricPoint[];
+}
+
+export interface NodeInsight {
+  node_id: string;
+  node_name: string;
+  online: boolean | null;
+  uptime_percent: number | null;
+  avg_cpu_percent: number | null;
+  peak_cpu_percent: number | null;
+  avg_mem_percent: number | null;
+  disk_percent: number | null;
+  last_sample: number | null;
+}
+
+export interface ActivityStats {
+  total: number;
+  failed: number;
+  avg_minutes: number | null;
+}
+
+export interface ActivityDay {
+  day: string;
+  deploys: number;
+  updates: number;
+  ml_runs: number;
+  jobs: number;
+  failures: number;
+}
+
+export interface InsightsSummary {
+  days: number;
+  sampling: boolean;
+  nodes: NodeInsight[];
+  deploys: ActivityStats;
+  update_checks: ActivityStats;
+  update_installs: ActivityStats;
+  ml_runs: ActivityStats;
+  jobs: ActivityStats;
+  daily: ActivityDay[];
+}
+
+export interface AlertSettings {
+  enabled: boolean;
+  notify_home_assistant: boolean;
+  offline_minutes: number;
+  disk_percent: number;
+  restart_count: number;
+  restart_window_minutes: number;
+}
+
+export interface AlertEvent {
+  id: string;
+  key: string;
+  kind: 'offline' | 'disk' | 'restarts';
+  node_id: string;
+  title: string;
+  message: string;
+  started_at: string;
+  resolved_at: string | null;
+  notified: boolean;
+}

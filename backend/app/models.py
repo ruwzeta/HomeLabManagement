@@ -246,6 +246,11 @@ class HostMetrics(BaseModel):
     uptime_seconds: Optional[float] = None
     containers_running: Optional[int] = None
     gpus: list[GpuMetrics] = []
+    # Raw counters since boot; Insights turns two samples into CPU % and network rates.
+    cpu_ticks_total: Optional[int] = None
+    cpu_ticks_idle: Optional[int] = None
+    net_rx_bytes: Optional[int] = None
+    net_tx_bytes: Optional[int] = None
 
 
 class DeploymentLog(BaseModel):
@@ -660,3 +665,113 @@ class MLRun(MLRunCreate):
 class MLArtifact(BaseModel):
     path: str  # relative to the run's output dir
     size: int
+
+
+# ---------------------------------------------------------------------------
+# Insights: metric history and alerts
+# ---------------------------------------------------------------------------
+
+MetricRange = Literal["1h", "24h", "7d", "30d"]
+
+
+class NodeMetricPoint(BaseModel):
+    ts: int  # unix seconds, start of the bucket
+    reachable: float  # share of samples in the bucket where the node answered (0-1)
+    cpu_percent: Optional[float] = None
+    load_1: Optional[float] = None
+    mem_used_mb: Optional[float] = None
+    mem_total_mb: Optional[float] = None
+    disk_used_gb: Optional[float] = None
+    disk_total_gb: Optional[float] = None
+    net_rx_bps: Optional[float] = None
+    net_tx_bps: Optional[float] = None
+    gpu_percent: Optional[float] = None
+    gpu_mem_used_mb: Optional[float] = None
+    gpu_temp_c: Optional[float] = None
+    containers_running: Optional[float] = None
+
+
+class NodeMetricSeries(BaseModel):
+    node_id: str
+    range: MetricRange
+    bucket_seconds: int
+    points: list[NodeMetricPoint] = []
+
+
+class ContainerMetricPoint(BaseModel):
+    ts: int
+    cpu_percent: Optional[float] = None
+    mem_mb: Optional[float] = None
+    net_rx_bps: Optional[float] = None
+    net_tx_bps: Optional[float] = None
+
+
+class ContainerMetricSeries(BaseModel):
+    name: str
+    avg_cpu_percent: Optional[float] = None
+    avg_mem_mb: Optional[float] = None
+    restarts: int = 0  # restarts seen in the range
+    points: list[ContainerMetricPoint] = []
+
+
+class NodeInsight(BaseModel):
+    node_id: str
+    node_name: str
+    online: Optional[bool] = None  # from the latest sample; None before the first one
+    uptime_percent: Optional[float] = None
+    avg_cpu_percent: Optional[float] = None
+    peak_cpu_percent: Optional[float] = None
+    avg_mem_percent: Optional[float] = None
+    disk_percent: Optional[float] = None
+    last_sample: Optional[int] = None
+
+
+class ActivityStats(BaseModel):
+    total: int = 0
+    failed: int = 0
+    avg_minutes: Optional[float] = None
+
+
+class ActivityDay(BaseModel):
+    day: str  # YYYY-MM-DD (UTC)
+    deploys: int = 0
+    updates: int = 0
+    ml_runs: int = 0
+    jobs: int = 0
+    failures: int = 0
+
+
+class InsightsSummary(BaseModel):
+    days: int
+    sampling: bool
+    nodes: list[NodeInsight] = []
+    deploys: ActivityStats = ActivityStats()
+    update_checks: ActivityStats = ActivityStats()
+    update_installs: ActivityStats = ActivityStats()
+    ml_runs: ActivityStats = ActivityStats()
+    jobs: ActivityStats = ActivityStats()
+    daily: list[ActivityDay] = []
+
+
+class AlertSettings(BaseModel):
+    enabled: bool = True
+    notify_home_assistant: bool = True
+    offline_minutes: int = Field(default=5, ge=1, le=1440)
+    disk_percent: int = Field(default=90, ge=50, le=100)
+    restart_count: int = Field(default=3, ge=1, le=100)
+    restart_window_minutes: int = Field(default=15, ge=5, le=1440)
+
+
+AlertKind = Literal["offline", "disk", "restarts"]
+
+
+class AlertEvent(BaseModel):
+    id: str
+    key: str  # one open event per key, e.g. "disk:<node id>"
+    kind: AlertKind
+    node_id: str
+    title: str
+    message: str
+    started_at: str
+    resolved_at: Optional[str] = None
+    notified: bool = False

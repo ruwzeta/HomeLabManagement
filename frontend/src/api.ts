@@ -42,6 +42,12 @@ import type {
   MLRun,
   MLRunInput,
   MLArtifact,
+  MetricRange,
+  NodeMetricSeries,
+  ContainerMetricSeries,
+  InsightsSummary,
+  AlertSettings,
+  AlertEvent,
 } from './types';
 
 const API_BASE = '/api';
@@ -326,4 +332,13 @@ export const api = {
   removeLLMEndpoint: async (serviceId: string) => {
     await apiFetch(`/llm/external/${enc(serviceId)}`, { method: 'DELETE' });
   },
+  getInsightsSummary: (days = 30) => json<InsightsSummary>(`/insights/summary?days=${days}`),
+  getNodeHistory: (nodeId: string, range: MetricRange) =>
+    json<NodeMetricSeries>(`/insights/nodes/${enc(nodeId)}/metrics?range=${range}`),
+  getContainerHistory: (nodeId: string, range: MetricRange, limit = 12) =>
+    json<ContainerMetricSeries[]>(`/insights/nodes/${enc(nodeId)}/containers?range=${range}&limit=${limit}`),
+  getAlerts: (limit = 50) => json<AlertEvent[]>(`/insights/alerts?limit=${limit}`),
+  getAlertSettings: () => json<AlertSettings>('/insights/alert-settings'),
+  saveAlertSettings: (cfg: AlertSettings) =>
+    json<AlertSettings>('/insights/alert-settings', { method: 'PUT', body: JSON.stringify(cfg) }),
 };

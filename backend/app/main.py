@@ -13,7 +13,9 @@ from fastapi.staticfiles import StaticFiles
 from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
-from app.routers import deploy, devservers, fleet, homeassistant, jobs, llm, media, ml, nodes, planner, services, updates
+from app.routers import (
+    deploy, devservers, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+)
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
 from app.services.homeassistant import HomeAssistantError
@@ -21,7 +23,7 @@ from app.services.host_agent import HostAgentError
 from app.services.llm import LLMError
 from app.services.media import MediaError
 from app.services.ml import MLError
-from app.services import update_scheduler, update_service
+from app.services import insights as insights_service, update_scheduler, update_service
 from app.services.os_updates import UpdateError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -37,9 +39,11 @@ async def lifespan(app: FastAPI):
     elif not os.environ.get("HOMEORCH_API_TOKEN"):
         logging.getLogger("homeorch").info("Using the API token saved in %s.", settings.api_token_file)
     scheduler = asyncio.create_task(update_scheduler.run_forever()) if settings.update_scheduler else None
+    sampler = asyncio.create_task(insights_service.run_forever()) if settings.metrics_sampler else None
     yield
-    if scheduler:
-        scheduler.cancel()
+    for task in (scheduler, sampler):
+        if task:
+            task.cancel()
     await update_service.shutdown()
 
 
@@ -133,6 +137,7 @@ app.include_router(homeassistant.router)
 app.include_router(media.router)
 app.include_router(updates.router)
 app.include_router(ml.router)
+app.include_router(insights.router)
 
 
 @app.get("/api/health")

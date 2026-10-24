@@ -99,6 +99,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/updates` | Overview, `check-all`, per node `check`, `policy`, `prepare`, `apply`, `reboot`; `runs/{id}/stream` tails a background run; `history` |
 | `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `artifacts`, `files/{path}`) |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
+| `/api/insights` | `summary`, per node `metrics` and `containers` history (`?range=` 1h, 24h, 7d or 30d), `alerts`, `alert-settings` |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
 
 All `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. The token is `HOMEORCH_API_TOKEN`, or one generated on first start and kept in `<data dir>/api_token` (mode 0600). A `?token=` query parameter is also accepted on GET requests, for download links.
@@ -128,7 +129,14 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - **Wire up** (`POST /api/media/wire`): with no Jellyseerr key yet, HomeOrch signs in to Jellyseerr with a Jellyfin admin login, running Jellyseerr's first-time setup if its media server is not configured, then reads the Jellyseerr API key from `/api/v1/settings/main`. The password is not stored. Then it points Jellyseerr at Jellyfin as Jellyseerr reaches it (`jellyfin:8096` on the same node, node IP otherwise), syncs and enables every library, and adds Radarr and Sonarr where they are placed. Their API keys are read over SSH from `<config volume>/config.xml`. A fresh Radarr/Sonarr gets a root folder (`/movies`, `/tv`), and an existing Jellyseerr entry only has its connection refreshed. It finishes setup and starts a full Jellyfin scan in Jellyseerr.
 - **Transcoding** sets Jellyfin's encoding options from the node's GPU vendor (NVENC, QSV or VA-API on `/dev/dri/renderD128`, H.264/HEVC decode). The device passthrough itself comes from compose generation.
 
-## 9. Technology
+## 9. Insights (Analytics, alerts, Logs)
+
+- **Sampler** (`insights.py`): every minute, all nodes in parallel, one executor session each. It runs the host metrics script (which also reads `/proc/stat` and `/proc/net/dev`, skipping loopback, Docker and VM bridges), then `docker stats --no-stream` and `docker inspect` restart counts. CPU % and network rates are the difference between two samples, so a counter reset (reboot, recreated container) leaves a gap.
+- **Storage**: `node_samples` and `container_samples` (one row per minute, kept 7 days) and `*_hourly` averages (kept 90 days), rolled up at each new hour. 1h and 24h charts read raw samples in 1- and 5-minute buckets, 7d and 30d read hourly averages in 1- and 3-hour buckets. Nothing is collected while HomeOrch is stopped; the charts show that as a gap.
+- **Alerts** (`alert_events`): node unreachable for `offline_minutes`, disk at `disk_percent`, or a container restarting `restart_count` times in `restart_window_minutes`. An event opens once per condition, posts a Home Assistant persistent notification, and closes (dismissing the notification) when the condition clears. Settings live in `app_settings` under `alerts`.
+- **Logs** are not collected: the Logs tab calls the existing `docker logs` and `docker logs -f` endpoints when asked.
+
+## 10. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.
