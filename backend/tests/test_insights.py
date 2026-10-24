@@ -208,3 +208,26 @@ def test_summary_counts_activity_and_uptime(client, fake_executor):
 
 def test_unknown_node_is_404(client):
     assert client.get("/api/insights/nodes/nope/metrics").status_code == 404
+
+
+def test_count_restarts_ignores_recreated_containers():
+    from app.database import count_restarts
+    assert count_restarts([10, 0, 0, 1]) == 1
+    assert count_restarts([2, None, 5, 5]) == 3
+    assert count_restarts([]) == 0
+
+
+def test_uptime_weighs_rolled_up_hours_by_their_samples(client, fake_executor):
+    from app import database as db
+
+    client.delete("/api/nodes/node-local")
+    node = add_node(client)
+    hour = 1_800_000_000 // 3600 * 3600
+    # A full hour offline (rolled up), then 30 minutes online not yet rolled up.
+    down = [{"node_id": node["id"], "ts": hour + 60 * i, "reachable": 0.0} for i in range(60)]
+    up = [{"node_id": node["id"], "ts": hour + 3600 + 60 * i, "reachable": 1.0, "cpu_percent": 20.0} for i in range(30)]
+    asyncio.run(db.save_samples(down + up, []))
+    asyncio.run(db.roll_up_hours(hour, hour + 3600))
+    stats = asyncio.run(db.node_overview(hour))[node["id"]]
+    assert round(stats["uptime"], 3) == round(30 / 90, 3)
+    assert stats["avg_cpu"] == 20.0

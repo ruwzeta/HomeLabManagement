@@ -43,6 +43,10 @@ export const Logs: React.FC<{ nodes: Node[]; initialNodeId?: string; initialCont
   const [wrap, setWrap] = useState(true);
   const [stickToBottom, setStickToBottom] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
+  // Bumped whenever the target changes or a new fetch starts, so a late response for an
+  // earlier node or container is dropped instead of overwriting the current one.
+  const requestRef = useRef(0);
+  const nodeRef = useRef(nodeId);
   const boxRef = useRef<HTMLDivElement>(null);
 
   const stopFollowing = useCallback(() => {
@@ -55,41 +59,52 @@ export const Logs: React.FC<{ nodes: Node[]; initialNodeId?: string; initialCont
 
   const loadContainers = useCallback(async () => {
     if (!nodeId) return;
+    const listFor = nodeId;
     setListing(true);
     setListError(null);
     try {
       const res = await api.getContainers(nodeId);
+      if (listFor !== nodeRef.current) return;
       setContainers(res.containers);
       setContainer((current) =>
         res.containers.some((c) => c.name === current) ? current : res.containers.find((c) => c.state === 'running')?.name || res.containers[0]?.name || ''
       );
     } catch (err: any) {
+      if (listFor !== nodeRef.current) return;
       setContainers([]);
       setListError(err.message || 'Could not list containers');
     } finally {
-      setListing(false);
+      if (listFor === nodeRef.current) setListing(false);
     }
   }, [nodeId]);
 
   useEffect(() => {
     stopFollowing();
+    nodeRef.current = nodeId;
+    requestRef.current += 1;
     setText('');
+    setContainers([]);
+    setLoading(false);
     loadContainers();
   }, [nodeId, loadContainers, stopFollowing]);
 
   const load = useCallback(async () => {
     if (!nodeId || !container) return;
     stopFollowing();
+    const request = ++requestRef.current;
     setLoading(true);
     setError(null);
     try {
-      setText(await api.getContainerLogs(nodeId, container, tail));
+      const logs = await api.getContainerLogs(nodeId, container, tail);
+      if (request !== requestRef.current) return;
+      setText(logs);
       setStickToBottom(true);
     } catch (err: any) {
+      if (request !== requestRef.current) return;
       setText('');
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
   }, [nodeId, container, tail, stopFollowing]);
 
@@ -107,6 +122,8 @@ export const Logs: React.FC<{ nodes: Node[]; initialNodeId?: string; initialCont
     if (!nodeId || !container) return;
     const controller = new AbortController();
     abortRef.current = controller;
+    requestRef.current += 1; // a pending one-off load must not overwrite the live stream
+    setLoading(false);
     setFollowing(true);
     setError(null);
     setText('');

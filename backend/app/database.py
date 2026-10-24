@@ -211,7 +211,7 @@ async def init_db() -> None:
                     node_id TEXT NOT NULL,
                     ts INTEGER NOT NULL,
                     reachable REAL NOT NULL,
-                    {node_metric_cols},
+                    {node_metric_cols},{" samples INTEGER NOT NULL DEFAULT 1," if table.endswith("hourly") else ""}
                     PRIMARY KEY (node_id, ts)
                 )
             """)
@@ -672,8 +672,8 @@ async def roll_up_hours(since_ts: int, until_ts: int) -> None:
     ctr_avgs = ", ".join(f"AVG({c})" for c in CONTAINER_METRIC_COLUMNS)
     async with connect() as db:
         await db.execute(
-            f"INSERT OR REPLACE INTO node_samples_hourly (node_id, ts, reachable, {', '.join(NODE_METRIC_COLUMNS)}) "
-            f"SELECT node_id, (ts / 3600) * 3600, AVG(reachable), {node_avgs} FROM node_samples "
+            f"INSERT OR REPLACE INTO node_samples_hourly (node_id, ts, reachable, {', '.join(NODE_METRIC_COLUMNS)}, samples) "
+            f"SELECT node_id, (ts / 3600) * 3600, AVG(reachable), {node_avgs}, COUNT(*) FROM node_samples "
             "WHERE ts >= ? AND ts < ? GROUP BY node_id, ts / 3600",
             (since_ts, until_ts),
         )
@@ -696,12 +696,17 @@ async def prune_samples(raw_before: int, hourly_before: int) -> None:
         await db.commit()
 
 
+def _weighted_avg(expr: str, weight: str) -> str:
+    return f"SUM(({expr}) * {weight}) / SUM(CASE WHEN ({expr}) IS NOT NULL THEN {weight} END)"
+
+
 async def node_series(node_id: str, since_ts: int, bucket: int, hourly: bool) -> List[Dict]:
-    table = "node_samples_hourly" if hourly else "node_samples"
-    avgs = ", ".join(f"AVG({c}) AS {c}" for c in NODE_METRIC_COLUMNS)
+    # Hourly rows are weighted by how many samples they hold, so a partly sampled hour counts less.
+    table, w = ("node_samples_hourly", "samples") if hourly else ("node_samples", "1")
+    avgs = ", ".join(_weighted_avg(c, w) + f" AS {c}" for c in NODE_METRIC_COLUMNS)
     async with connect() as db:
         cursor = await db.execute(
-            f"SELECT (ts / ?) * ? AS ts, AVG(reachable) AS reachable, {avgs} FROM {table} "
+            f"SELECT (ts / ?) * ? AS ts, {_weighted_avg('reachable', w)} AS reachable, {avgs} FROM {table} "
             "WHERE node_id = ? AND ts >= ? GROUP BY ts / ? ORDER BY ts",
             (bucket, bucket, node_id, since_ts, bucket),
         )
@@ -713,7 +718,7 @@ async def container_series(node_id: str, since_ts: int, bucket: int, hourly: boo
     avgs = ", ".join(f"AVG({c}) AS {c}" for c in CONTAINER_METRIC_COLUMNS)
     async with connect() as db:
         cursor = await db.execute(
-            f"SELECT name, (ts / ?) * ? AS ts, {avgs}, MIN(restart_count) AS restart_min, "
+            f"SELECT name, (ts / ?) * ? AS ts, {avgs}, "
             f"MAX(restart_count) AS restart_max FROM {table} "
             "WHERE node_id = ? AND ts >= ? GROUP BY name, ts / ? ORDER BY name, ts",
             (bucket, bucket, node_id, since_ts, bucket),
@@ -723,22 +728,26 @@ async def container_series(node_id: str, since_ts: int, bucket: int, hourly: boo
 
 async def node_overview(since_ts: int) -> Dict[str, Dict]:
     """Per node: uptime, average and peak CPU, average memory share since ``since_ts``.
-    Hourly averages cover older data, raw samples the hours not yet rolled up."""
+    Hourly averages cover older data, raw samples the hours not yet rolled up; each hourly
+    row weighs as many samples as it averaged."""
     async with connect() as db:
         cursor = await db.execute("SELECT COALESCE(MAX(ts), 0) + 3600 AS t FROM node_samples_hourly")
         rolled_until = max((await cursor.fetchone())["t"], since_ts)
         cursor = await db.execute(
             """
-            SELECT node_id, AVG(reachable) AS uptime, AVG(cpu_percent) AS avg_cpu, MAX(cpu_percent) AS peak_cpu,
-                   AVG(100.0 * mem_used_mb / NULLIF(mem_total_mb, 0)) AS avg_mem
+            SELECT node_id, {uptime} AS uptime, {cpu} AS avg_cpu, MAX(cpu_percent) AS peak_cpu, {mem} AS avg_mem
             FROM (
-                SELECT node_id, reachable, cpu_percent, mem_used_mb, mem_total_mb FROM node_samples_hourly
-                WHERE ts >= ?
+                SELECT node_id, reachable, cpu_percent, mem_used_mb, mem_total_mb, samples AS w
+                FROM node_samples_hourly WHERE ts >= ?
                 UNION ALL
-                SELECT node_id, reachable, cpu_percent, mem_used_mb, mem_total_mb FROM node_samples
-                WHERE ts >= ?
+                SELECT node_id, reachable, cpu_percent, mem_used_mb, mem_total_mb, 1 AS w
+                FROM node_samples WHERE ts >= ?
             ) GROUP BY node_id
-            """,
+            """.format(
+                uptime=_weighted_avg("reachable", "w"),
+                cpu=_weighted_avg("cpu_percent", "w"),
+                mem=_weighted_avg("100.0 * mem_used_mb / NULLIF(mem_total_mb, 0)", "w"),
+            ),
             (since_ts, rolled_until),
         )
         stats = {r["node_id"]: dict(r) for r in await cursor.fetchall()}
@@ -757,15 +766,26 @@ async def node_overview(since_ts: int) -> Dict[str, Dict]:
     return stats
 
 
+def count_restarts(counts: Iterable[Optional[float]]) -> int:
+    """Restarts in a chronological series of restart counts. A drop means the container was
+    recreated (its count starts again), so only rises are counted."""
+    total, prev = 0, None
+    for c in counts:
+        if c is None:
+            continue
+        if prev is not None and c > prev:
+            total += int(c - prev)
+        prev = c
+    return total
+
+
 async def restart_increase(node_id: str, name: str, since_ts: int) -> int:
     async with connect() as db:
         cursor = await db.execute(
-            "SELECT MIN(restart_count) AS lo, MAX(restart_count) AS hi FROM container_samples "
-            "WHERE node_id = ? AND name = ? AND ts >= ?",
+            "SELECT restart_count FROM container_samples WHERE node_id = ? AND name = ? AND ts >= ? ORDER BY ts",
             (node_id, name, since_ts),
         )
-        r = await cursor.fetchone()
-    return int(r["hi"] - r["lo"]) if r and r["hi"] is not None else 0
+        return count_restarts(r["restart_count"] for r in await cursor.fetchall())
 
 
 async def activity_rows(since_iso: str) -> Dict[str, List[Dict]]:
