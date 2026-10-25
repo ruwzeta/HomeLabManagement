@@ -217,6 +217,8 @@ def apply_facts(node: Node, facts: DiscoveredFacts) -> Node:
 # ---------------------------------------------------------------------------
 
 _SECTION = "@@HOMEORCH@@"
+# Loopback, Docker and VM bridges: counting them would double-count container traffic.
+VIRTUAL_IFACE_PREFIXES = ("lo", "veth", "docker", "br-", "virbr", "vnet", "cni", "flannel", "cali", "tun", "tap")
 
 
 def _metrics_script(node: Node) -> str:
@@ -230,13 +232,15 @@ def _metrics_script(node: Node) -> str:
         "docker ps -q 2>/dev/null | wc -l",
         "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw "
         "--format=csv,noheader,nounits 2>/dev/null || true",
+        "head -1 /proc/stat",
+        "cat /proc/net/dev",
     ]
     return f"; echo {_SECTION}; ".join(parts)
 
 
 def parse_metrics(node_id: str, output: str) -> HostMetrics:
     sections = output.split(_SECTION)
-    sections += [""] * (7 - len(sections))
+    sections += [""] * (9 - len(sections))
     m = HostMetrics(node_id=node_id, reachable=True)
 
     load = sections[0].split()
@@ -284,6 +288,28 @@ def parse_metrics(node_id: str, output: str) -> HostMetrics:
             temperature_c=_to_float(cols[5]),
             power_w=_to_float(cols[6]),
         ))
+
+    cpu = sections[7].split()
+    if len(cpu) >= 5 and cpu[0] == "cpu":
+        ticks = [int(x) for x in cpu[1:] if x.isdigit()]
+        m.cpu_ticks_total = sum(ticks[:8])  # guest time is already counted in user
+        m.cpu_ticks_idle = sum(ticks[3:5])  # idle + iowait
+
+    rx = tx = 0
+    seen = False
+    for line in sections[8].splitlines():
+        if ":" not in line:
+            continue
+        iface, data = line.split(":", 1)
+        if iface.strip().startswith(VIRTUAL_IFACE_PREFIXES):
+            continue
+        cols = data.split()
+        if len(cols) >= 9 and cols[0].isdigit() and cols[8].isdigit():
+            rx += int(cols[0])
+            tx += int(cols[8])
+            seen = True
+    if seen:
+        m.net_rx_bytes, m.net_tx_bytes = rx, tx
     return m
 
 
@@ -362,11 +388,7 @@ def follow_container_logs(node: Node, ref: str, tail: int, stop: threading.Event
                 yield line
 
 
-def container_stats(node: Node) -> List[ContainerStats]:
-    with ex.get_executor(node) as executor:
-        out = _require_ok(
-            executor.run("docker stats --no-stream --format '{{json .}}'", timeout=30), "docker stats"
-        )
+def parse_container_stats(out: str) -> List[ContainerStats]:
     stats = []
     for row in _parse_json_lines(out):
         pids = str(row.get("PIDs", "")).strip()
@@ -381,6 +403,36 @@ def container_stats(node: Node) -> List[ContainerStats]:
             pids=int(pids) if pids.isdigit() else None,
         ))
     return stats
+
+
+def container_stats(node: Node) -> List[ContainerStats]:
+    with ex.get_executor(node) as executor:
+        out = _require_ok(
+            executor.run("docker stats --no-stream --format '{{json .}}'", timeout=30), "docker stats"
+        )
+    return parse_container_stats(out)
+
+
+_SIZE_UNITS = {"b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12,
+               "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
+
+
+def parse_size(text: str) -> Optional[float]:
+    """Bytes in a docker size such as '12.5MiB' or '1.2kB'."""
+    match = re.match(r"^\s*([\d.]+)\s*([a-zA-Z]+)?\s*$", text or "")
+    if not match:
+        return None
+    unit = _SIZE_UNITS.get((match.group(2) or "b").lower())
+    value = _to_float(match.group(1))
+    return value * unit if unit is not None and value is not None else None
+
+
+def split_io(text: str) -> tuple[Optional[float], Optional[float]]:
+    """('1.2kB / 3MB') -> (1200.0, 3000000.0)"""
+    parts = (text or "").split("/")
+    if len(parts) != 2:
+        return None, None
+    return parse_size(parts[0]), parse_size(parts[1])
 
 
 def list_images(node: Node) -> List[Dict[str, str]]:

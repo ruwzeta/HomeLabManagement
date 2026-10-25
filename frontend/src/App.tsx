@@ -12,6 +12,8 @@ import { DevServers } from './components/DevServers';
 import { HomeAssistant } from './components/HomeAssistant';
 import { Media } from './components/Media';
 import { OsUpdates } from './components/OsUpdates';
+import { Analytics } from './components/Analytics';
+import { Logs } from './components/Logs';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
@@ -24,7 +26,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'logs';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -40,12 +42,24 @@ export function App() {
   const [deployTargetNodeId, setDeployTargetNodeId] = useState<string | undefined>();
   const [isLoading, setIsLoading] = useState(true);
   const [securityUpdates, setSecurityUpdates] = useState(0);
+  const [openAlerts, setOpenAlerts] = useState(0);
+  const [logsTarget, setLogsTarget] = useState<{ nodeId: string; container: string; key: number } | null>(null);
 
   useEffect(() => {
     const onAuthRequired = () => setNeedsToken(true);
     window.addEventListener('homeorch:auth-required', onAuthRequired);
     loadAllData();
-    return () => window.removeEventListener('homeorch:auth-required', onAuthRequired);
+    const pollAlerts = () =>
+      api
+        .getAlerts(100)
+        .then((alerts) => setOpenAlerts(alerts.filter((a) => !a.resolved_at).length))
+        .catch(() => undefined);
+    pollAlerts();
+    const alertTimer = setInterval(pollAlerts, 60000);
+    return () => {
+      window.removeEventListener('homeorch:auth-required', onAuthRequired);
+      clearInterval(alertTimer);
+    };
   }, []);
 
   const loadAllData = async () => {
@@ -211,6 +225,7 @@ export function App() {
         activeServicesCount={activeServicesCount}
         hasErrors={hasErrors}
         securityUpdates={securityUpdates}
+        openAlerts={openAlerts}
       />
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
@@ -271,6 +286,26 @@ export function App() {
           {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
 
           {activeTab === 'ml' && <MLStudio nodes={nodes} />}
+
+          {activeTab === 'analytics' && (
+            <Analytics
+              nodes={nodes}
+              onAlertCount={setOpenAlerts}
+              onOpenLogs={(nodeId, container) => {
+                setLogsTarget({ nodeId, container, key: Date.now() });
+                setActiveTab('logs');
+              }}
+            />
+          )}
+
+          {activeTab === 'logs' && (
+            <Logs
+              key={logsTarget?.key ?? 0}
+              nodes={nodes}
+              initialNodeId={logsTarget?.nodeId}
+              initialContainer={logsTarget?.container}
+            />
+          )}
 
           {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
 

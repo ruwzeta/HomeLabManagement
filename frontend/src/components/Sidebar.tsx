@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
-  SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight,
+  SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight, ScrollText,
+  BarChart3,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -14,6 +15,7 @@ interface SidebarProps {
   activeServicesCount: number;
   hasErrors: boolean;
   securityUpdates: number;
+  openAlerts: number;
 }
 
 interface NavItem {
@@ -44,6 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeServicesCount,
   hasErrors,
   securityUpdates,
+  openAlerts,
 }) => {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -92,6 +95,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badge: securityUpdates,
           title: securityUpdates ? `${securityUpdates} security update(s) pending` : undefined,
         },
+      ],
+    },
+    {
+      heading: 'Insights',
+      items: [
+        {
+          tab: 'analytics',
+          label: 'Analytics',
+          icon: BarChart3,
+          badge: openAlerts,
+          title: openAlerts ? `${openAlerts} open alert(s)` : undefined,
+        },
+        { tab: 'logs', label: 'Logs', icon: ScrollText },
       ],
     },
     {

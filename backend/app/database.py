@@ -11,7 +11,7 @@ import aiosqlite
 
 from app.config import settings
 from app.models import (
-    DeploymentLog, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeUpdateState, ServiceAllocation,
+    AlertEvent, DeploymentLog, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeUpdateState, ServiceAllocation,
     ServiceTemplate, UpdateRun,
 )
 from app.services.catalog import BUILTIN_IDS, merge_catalog
@@ -47,6 +47,12 @@ NODE_COLUMNS = {
 }
 NODE_BOOL_FIELDS = {"has_gpu", "is_portainer_server"}
 
+
+NODE_METRIC_COLUMNS = [
+    "cpu_percent", "load_1", "mem_used_mb", "mem_total_mb", "disk_used_gb", "disk_total_gb",
+    "net_rx_bps", "net_tx_bps", "gpu_percent", "gpu_mem_used_mb", "gpu_temp_c", "containers_running",
+]
+CONTAINER_METRIC_COLUMNS = ["cpu_percent", "mem_mb", "net_rx_bps", "net_tx_bps"]
 
 ML_TABLES = {"ml_datasets": MLDataset, "ml_plans": MLPlan, "ml_runs": MLRun}
 
@@ -198,6 +204,40 @@ async def init_db() -> None:
                     data TEXT NOT NULL
                 )
             """)
+        node_metric_cols = ", ".join(f"{c} REAL" for c in NODE_METRIC_COLUMNS)
+        for table in ("node_samples", "node_samples_hourly"):
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    node_id TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    reachable REAL NOT NULL,
+                    {node_metric_cols},{" cpu_max REAL, samples INTEGER NOT NULL DEFAULT 1," if table.endswith("hourly") else ""}
+                    PRIMARY KEY (node_id, ts)
+                )
+            """)
+            await db.execute(f"CREATE INDEX IF NOT EXISTS {table}_ts ON {table} (ts)")
+        container_metric_cols = ", ".join(f"{c} REAL" for c in CONTAINER_METRIC_COLUMNS)
+        for table in ("container_samples", "container_samples_hourly"):
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    node_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    {container_metric_cols},
+                    restart_count INTEGER,{" restarts INTEGER NOT NULL DEFAULT 0," if table.endswith("hourly") else ""}
+                    PRIMARY KEY (node_id, name, ts)
+                )
+            """)
+            await db.execute(f"CREATE INDEX IF NOT EXISTS {table}_ts ON {table} (ts)")
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS alert_events (
+                id TEXT PRIMARY KEY,
+                key TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                resolved_at TEXT,
+                data TEXT NOT NULL
+            )
+        """)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -601,3 +641,228 @@ async def delete_ml(table: str, item_id: str) -> bool:
         cursor = await db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
         await db.commit()
         return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Insights: metric samples (per minute), hourly averages, alert events
+# ---------------------------------------------------------------------------
+
+# Raw container samples with the restarts since the previous known restart count of the same
+# container (rises only: a drop means the container was recreated; samples without a count are
+# skipped). Parameters: from ts, until ts, twice.
+_RAW_WITH_RESTARTS = f"""
+    SELECT s.node_id AS node_id, s.name AS name, s.ts AS ts,
+           {', '.join(f's.{c} AS {c}' for c in CONTAINER_METRIC_COLUMNS)},
+           s.restart_count AS restart_count, COALESCE(d.restarts, 0) AS restarts
+    FROM container_samples s
+    LEFT JOIN (
+        SELECT node_id, name, ts,
+               MAX(0, COALESCE(restart_count - LAG(restart_count) OVER w, 0)) AS restarts
+        FROM container_samples WHERE ts >= ? AND ts < ? AND restart_count IS NOT NULL
+        WINDOW w AS (PARTITION BY node_id, name ORDER BY ts)
+    ) d ON d.node_id = s.node_id AND d.name = s.name AND d.ts = s.ts
+    WHERE s.ts >= ? AND s.ts < ?
+"""
+# How far before a window to read, so its first sample has a previous one to compare with.
+RESTART_LOOKBACK = 3600
+
+
+async def save_samples(node_rows: List[Dict], container_rows: List[Dict]) -> None:
+    node_cols = ["node_id", "ts", "reachable", *NODE_METRIC_COLUMNS]
+    ctr_cols = ["node_id", "name", "ts", *CONTAINER_METRIC_COLUMNS, "restart_count"]
+    async with connect() as db:
+        if node_rows:
+            await db.executemany(
+                f"INSERT OR REPLACE INTO node_samples ({', '.join(node_cols)}) "
+                f"VALUES ({', '.join('?' for _ in node_cols)})",
+                [[r.get(c) for c in node_cols] for r in node_rows],
+            )
+        if container_rows:
+            await db.executemany(
+                f"INSERT OR REPLACE INTO container_samples ({', '.join(ctr_cols)}) "
+                f"VALUES ({', '.join('?' for _ in ctr_cols)})",
+                [[r.get(c) for c in ctr_cols] for r in container_rows],
+            )
+        await db.commit()
+
+
+async def roll_up_hours(since_ts: int, until_ts: int) -> None:
+    """Averages complete hours in [since_ts, until_ts) into the hourly tables (idempotent)."""
+    node_avgs = ", ".join(f"AVG({c})" for c in NODE_METRIC_COLUMNS)
+    ctr_avgs = ", ".join(f"AVG({c})" for c in CONTAINER_METRIC_COLUMNS)
+    async with connect() as db:
+        await db.execute(
+            f"INSERT OR REPLACE INTO node_samples_hourly "
+            f"(node_id, ts, reachable, {', '.join(NODE_METRIC_COLUMNS)}, cpu_max, samples) "
+            f"SELECT node_id, (ts / 3600) * 3600, AVG(reachable), {node_avgs}, MAX(cpu_percent), COUNT(*) "
+            "FROM node_samples "
+            "WHERE ts >= ? AND ts < ? GROUP BY node_id, ts / 3600",
+            (since_ts, until_ts),
+        )
+        await db.execute(
+            f"INSERT OR REPLACE INTO container_samples_hourly "
+            f"(node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restart_count, restarts) "
+            f"SELECT node_id, name, (ts / 3600) * 3600, {ctr_avgs}, MAX(restart_count), SUM(restarts) "
+            f"FROM ({_RAW_WITH_RESTARTS}) WHERE ts >= ? AND ts < ? GROUP BY node_id, name, ts / 3600",
+            (since_ts - RESTART_LOOKBACK, until_ts, since_ts - RESTART_LOOKBACK, until_ts, since_ts, until_ts),
+        )
+        await db.commit()
+
+
+async def last_rolled_hour() -> Optional[int]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT MAX(ts) AS ts FROM node_samples_hourly")
+        r = await cursor.fetchone()
+    return r["ts"] if r else None
+
+
+async def prune_samples(raw_before: int, hourly_before: int) -> None:
+    async with connect() as db:
+        for table in ("node_samples", "container_samples"):
+            await db.execute(f"DELETE FROM {table} WHERE ts < ?", (raw_before,))
+        for table in ("node_samples_hourly", "container_samples_hourly"):
+            await db.execute(f"DELETE FROM {table} WHERE ts < ?", (hourly_before,))
+        await db.commit()
+
+
+def _weighted_avg(expr: str, weight: str) -> str:
+    return f"SUM(({expr}) * {weight}) / SUM(CASE WHEN ({expr}) IS NOT NULL THEN {weight} END)"
+
+
+async def node_series(node_id: str, since_ts: int, bucket: int, hourly: bool) -> List[Dict]:
+    # Hourly rows are weighted by how many samples they hold, so a partly sampled hour counts less.
+    table, w = ("node_samples_hourly", "samples") if hourly else ("node_samples", "1")
+    avgs = ", ".join(_weighted_avg(c, w) + f" AS {c}" for c in NODE_METRIC_COLUMNS)
+    async with connect() as db:
+        cursor = await db.execute(
+            f"SELECT (ts / ?) * ? AS ts, {_weighted_avg('reachable', w)} AS reachable, {avgs} FROM {table} "
+            "WHERE node_id = ? AND ts >= ? GROUP BY ts / ? ORDER BY ts",
+            (bucket, bucket, node_id, since_ts, bucket),
+        )
+        return [dict(r) for r in await cursor.fetchall()]
+
+
+async def container_series(node_id: str, since_ts: int, bucket: int, hourly: bool) -> List[Dict]:
+    """Per container and bucket: averages and the restarts in that bucket (``restarts``)."""
+    avgs = ", ".join(f"AVG({c}) AS {c}" for c in CONTAINER_METRIC_COLUMNS)
+    if hourly:
+        source, params = "container_samples_hourly", []
+    else:
+        source = f"({_RAW_WITH_RESTARTS})"
+        params = [since_ts - RESTART_LOOKBACK, 2 ** 62] * 2
+    async with connect() as db:
+        cursor = await db.execute(
+            f"SELECT name, (ts / ?) * ? AS ts, {avgs}, SUM(restarts) AS restarts FROM {source} "
+            "WHERE node_id = ? AND ts >= ? GROUP BY name, ts / ? ORDER BY name, ts",
+            (bucket, bucket, *params, node_id, since_ts, bucket),
+        )
+        return [dict(r) for r in await cursor.fetchall()]
+
+
+async def node_overview(since_ts: int) -> Dict[str, Dict]:
+    """Per node: uptime, average and peak CPU, average memory share since ``since_ts``.
+    Hourly averages cover older data, raw samples the hours not yet rolled up; each hourly
+    row weighs as many samples as it averaged."""
+    async with connect() as db:
+        cursor = await db.execute("SELECT COALESCE(MAX(ts), 0) + 3600 AS t FROM node_samples_hourly")
+        rolled_until = max((await cursor.fetchone())["t"], since_ts)
+        cursor = await db.execute(
+            """
+            SELECT node_id, {uptime} AS uptime, {cpu} AS avg_cpu, MAX(cpu_peak) AS peak_cpu, {mem} AS avg_mem
+            FROM (
+                SELECT node_id, reachable, cpu_percent, COALESCE(cpu_max, cpu_percent) AS cpu_peak,
+                       mem_used_mb, mem_total_mb, samples AS w
+                FROM node_samples_hourly WHERE ts >= ?
+                UNION ALL
+                SELECT node_id, reachable, cpu_percent, cpu_percent, mem_used_mb, mem_total_mb, 1 AS w
+                FROM node_samples WHERE ts >= ?
+            ) GROUP BY node_id
+            """.format(
+                uptime=_weighted_avg("reachable", "w"),
+                cpu=_weighted_avg("cpu_percent", "w"),
+                mem=_weighted_avg("100.0 * mem_used_mb / NULLIF(mem_total_mb, 0)", "w"),
+            ),
+            (since_ts, rolled_until),
+        )
+        stats = {r["node_id"]: dict(r) for r in await cursor.fetchall()}
+        cursor = await db.execute(
+            """
+            SELECT s.node_id, s.ts, s.reachable, s.disk_used_gb, s.disk_total_gb FROM node_samples s
+            JOIN (SELECT node_id, MAX(ts) AS ts FROM node_samples GROUP BY node_id) last
+              ON last.node_id = s.node_id AND last.ts = s.ts
+            """
+        )
+        for r in await cursor.fetchall():
+            stats.setdefault(r["node_id"], {"node_id": r["node_id"]}).update(
+                last_ts=r["ts"], last_reachable=r["reachable"],
+                disk_used_gb=r["disk_used_gb"], disk_total_gb=r["disk_total_gb"],
+            )
+    return stats
+
+
+def count_restarts(counts: Iterable[Optional[float]]) -> int:
+    """Restarts in a chronological series of restart counts. A drop means the container was
+    recreated (its count starts again), so only rises are counted."""
+    total, prev = 0, None
+    for c in counts:
+        if c is None:
+            continue
+        if prev is not None and c > prev:
+            total += int(c - prev)
+        prev = c
+    return total
+
+
+async def restart_increase(node_id: str, name: str, since_ts: int) -> int:
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT restart_count FROM container_samples WHERE node_id = ? AND name = ? AND ts >= ? ORDER BY ts",
+            (node_id, name, since_ts),
+        )
+        return count_restarts(r["restart_count"] for r in await cursor.fetchall())
+
+
+async def activity_rows(since_iso: str) -> Dict[str, List[Dict]]:
+    """Raw rows for the activity summary: deploys, update runs, ML runs and jobs since a time."""
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT created_at, status FROM deployment_logs WHERE created_at >= ?", (since_iso,))
+        deploys = [dict(r) for r in await cursor.fetchall()]
+        cursor = await db.execute("SELECT data FROM update_runs WHERE started_at >= ?", (since_iso,))
+        updates = [UpdateRun.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+        cursor = await db.execute("SELECT data FROM ml_runs WHERE created_at >= ?", (since_iso,))
+        ml_runs = [MLRun.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+        cursor = await db.execute("SELECT data FROM jobs WHERE created_at >= ?", (since_iso,))
+        jobs = [Job.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+    return {"deploys": deploys, "updates": updates, "ml_runs": ml_runs, "jobs": jobs}
+
+
+async def save_alert(event: AlertEvent) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO alert_events (id, key, started_at, resolved_at, data) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET resolved_at=excluded.resolved_at, data=excluded.data",
+            (event.id, event.key, event.started_at, event.resolved_at, event.model_dump_json()),
+        )
+        await db.commit()
+
+
+async def open_alerts() -> List[AlertEvent]:
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT data FROM alert_events WHERE resolved_at IS NULL ORDER BY started_at DESC")
+        return [AlertEvent.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def list_alerts(limit: int = 50) -> List[AlertEvent]:
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT data FROM alert_events ORDER BY resolved_at IS NOT NULL, started_at DESC LIMIT ?", (limit,))
+        return [AlertEvent.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def prune_alerts(before_iso: str) -> None:
+    async with connect() as db:
+        await db.execute(
+            "DELETE FROM alert_events WHERE resolved_at IS NOT NULL AND resolved_at < ?", (before_iso,))
+        await db.commit()

@@ -100,6 +100,9 @@ class Settings(BaseModel):
     # Nightly OS update checks and installs in each node's maintenance window.
     update_scheduler: bool = _env_bool("HOMEORCH_UPDATE_SCHEDULER", True)
 
+    # Sample every node's metrics each minute for the Analytics tab and alerts.
+    metrics_sampler: bool = _env_bool("HOMEORCH_METRICS_SAMPLER", True)
+
     # Timeouts (seconds) for remote commands.
     command_timeout: int = int(os.environ.get("HOMEORCH_COMMAND_TIMEOUT", "30"))
     ssh_connect_timeout: int = int(os.environ.get("HOMEORCH_SSH_CONNECT_TIMEOUT", "8"))
