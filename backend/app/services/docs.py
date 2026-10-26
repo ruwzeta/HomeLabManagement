@@ -28,6 +28,10 @@ def _is_ip(value: str) -> bool:
         return False
 
 
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
 def _gpu_summary(node: Node) -> str:
     if not node.has_gpu or node.gpu_vendor == "none":
         return "None"
@@ -62,7 +66,7 @@ def _doc_service(svc, ports, host: str) -> DocService:
         id=svc.id,
         name=svc.name,
         ports=[f"{port}/{proto}" for port, proto in ports],
-        url=f"http://{host}:{web_port}" if web_port and host else None,
+        url=f"http://{_url_host(host)}:{web_port}" if web_port and host else None,
     )
 
 

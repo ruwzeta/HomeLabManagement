@@ -818,9 +818,8 @@ class DocFields(BaseModel):
     @classmethod
     def _ip_address(cls, v: str) -> str:
         v = v.strip()
-        if v:
-            ipaddress.ip_address(v)  # ValueError -> 422
-        return v
+        # Canonical form, so different spellings of one IPv6 address compare equal. ValueError -> 422.
+        return str(ipaddress.ip_address(v)) if v else v
 
     @field_validator("mac")
     @classmethod

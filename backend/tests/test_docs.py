@@ -61,6 +61,17 @@ def test_devices_links_and_node_details(demo_client):
     assert entries["node-ubuntu-1"]["location"] == "Closet rack"
 
 
+def test_ipv6_is_canonical_and_bracketed_in_links(demo_client):
+    demo_client.put("/api/docs/nodes/node-ubuntu-1", json={"ip": "2001:0DB8:0:0:0:0:0:1"})
+    demo_client.post("/api/docs/devices", json={"name": "Other", "ip": "2001:db8::1"})
+    overview = demo_client.get("/api/docs").json()
+    media = next(e for e in overview["entries"] if e["id"] == "node-ubuntu-1")
+    assert media["ip"] == "2001:db8::1"
+    jellyfin = next(s for s in media["node"]["services"] if s["id"] == "jellyfin")
+    assert jellyfin["url"] == "http://[2001:db8::1]:8096"
+    assert [i["kind"] for i in overview["issues"]] == ["duplicate_ip"]
+
+
 def test_validation(client):
     assert client.post("/api/docs/devices", json={"name": "x", "ip": "300.1.1.1"}).status_code == 422
     assert client.post("/api/docs/devices", json={"name": "x", "mac": "nope"}).status_code == 422
