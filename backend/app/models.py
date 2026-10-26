@@ -1,4 +1,6 @@
+import ipaddress
 import re
+from datetime import date
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -775,3 +777,153 @@ class AlertEvent(BaseModel):
     started_at: str
     resolved_at: Optional[str] = None
     notified: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Docs: hardware, IP assignments, network links and setup notes
+# ---------------------------------------------------------------------------
+
+DocKind = Literal[
+    "router", "modem", "switch", "access_point", "firewall", "server", "nas", "desktop", "laptop",
+    "vm", "phone", "tablet", "tv", "console", "iot", "printer", "ups", "other",
+]
+IpAssignment = Literal["static", "reserved", "dhcp", "unknown"]
+LinkType = Literal["ethernet", "wifi", "virtual", "other"]
+
+_MAC_RE = re.compile(r"^[0-9a-f]{2}([:-]?[0-9a-f]{2}){5}$", re.IGNORECASE)
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class DocFields(BaseModel):
+    """What the docs record about a node or a device, on top of what HomeOrch detects."""
+    kind: DocKind = "other"
+    ip: str = Field(default="", max_length=64)
+    mac: str = Field(default="", max_length=32)
+    ip_assignment: IpAssignment = "unknown"
+    vlan: str = Field(default="", max_length=40)
+    # The node or device this one plugs into (its uplink), for the network diagram.
+    connected_to: Optional[str] = Field(default=None, max_length=64)
+    link: LinkType = "ethernet"
+    port: str = Field(default="", max_length=40)  # port on the uplink, e.g. "Switch port 4"
+    location: str = Field(default="", max_length=120)
+    manufacturer: str = Field(default="", max_length=120)
+    model: str = Field(default="", max_length=120)
+    serial: str = Field(default="", max_length=120)
+    purchase_date: str = ""
+    warranty_until: str = ""
+    specs: str = Field(default="", max_length=4000)
+    notes: str = Field(default="", max_length=100_000)  # Markdown
+
+    @field_validator("ip")
+    @classmethod
+    def _ip_address(cls, v: str) -> str:
+        v = v.strip()
+        # Canonical form, so different spellings of one IPv6 address compare equal. ValueError -> 422.
+        return str(ipaddress.ip_address(v)) if v else v
+
+    @field_validator("mac")
+    @classmethod
+    def _mac_address(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return v
+        if not _MAC_RE.match(v):
+            raise ValueError("MAC address must look like aa:bb:cc:dd:ee:ff")
+        digits = re.sub(r"[:-]", "", v).upper()
+        return ":".join(digits[i:i + 2] for i in range(0, 12, 2))
+
+    @field_validator("purchase_date", "warranty_until")
+    @classmethod
+    def _iso_date(cls, v: str) -> str:
+        v = v.strip()
+        if v:
+            if not _DATE_RE.match(v):
+                raise ValueError("Dates use the YYYY-MM-DD format")
+            date.fromisoformat(v)  # rejects days that don't exist, e.g. 2026-02-30
+        return v
+
+    @field_validator("connected_to")
+    @classmethod
+    def _blank_link(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip() or None if v else None
+
+
+class NodeDocInfo(DocFields):
+    kind: DocKind = "server"
+    node_id: str = ""
+    updated_at: Optional[str] = None
+
+
+class DocDeviceCreate(DocFields):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class DocDevice(DocDeviceCreate):
+    id: str
+    created_at: str
+    updated_at: str
+
+
+class DocService(BaseModel):
+    id: str
+    name: str
+    ports: list[str] = []  # "8096/tcp"
+    url: Optional[str] = None
+
+
+class DocNodeFacts(BaseModel):
+    """Read-only facts HomeOrch already has about a managed node."""
+    hostname: str
+    os_type: OsType
+    status: str
+    cpu_cores: int
+    ram_gb: float
+    disk_gb: float
+    gpu: str
+    docker_version: Optional[str] = None
+    last_checked: Optional[str] = None
+    services: list[DocService] = []
+
+
+class DocEntry(DocFields):
+    id: str
+    source: Literal["node", "device"]
+    name: str
+    # Where the IP came from: typed in the docs, or the node's SSH hostname when that is an address.
+    ip_source: Literal["docs", "node", "none"] = "none"
+    updated_at: Optional[str] = None
+    node: Optional[DocNodeFacts] = None
+
+
+class DocIssue(BaseModel):
+    kind: Literal["duplicate_ip", "missing_link", "link_loop", "warranty"]
+    entry_ids: list[str]
+    message: str
+
+
+class DocsOverview(BaseModel):
+    entries: list[DocEntry]
+    issues: list[DocIssue]
+
+
+class DocPageCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=200_000)  # Markdown
+    entry_ids: list[str] = []  # nodes / devices this page is about
+    tags: list[str] = []
+
+    @field_validator("tags")
+    @classmethod
+    def _clean_tags(cls, v: list[str]) -> list[str]:
+        seen: list[str] = []
+        for tag in v:
+            tag = tag.strip()[:40]
+            if tag and tag not in seen:
+                seen.append(tag)
+        return seen[:20]
+
+
+class DocPage(DocPageCreate):
+    id: str
+    created_at: str
+    updated_at: str

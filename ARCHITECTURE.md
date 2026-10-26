@@ -42,6 +42,8 @@ Blocking work runs in worker threads. Long streams (`docker logs -f`, `docker co
 | **MLDataset** | A dataset folder (or CSV file) on a node, its format, and the last inspection (classes, images per split). |
 | **MLPlan** | Framework (Ultralytics or custom PyTorch), task, base model or layer list, input shape, dataset, training parameters. |
 | **MLRun** | One train / val / test / predict / export of a plan: its job, node, device, progress, metrics, per-class results. |
+| **NodeDocInfo / DocDevice** | Docs details for a node (keyed by node id), or a device HomeOrch doesn't manage: type, IP and how it's assigned, MAC, VLAN, uplink (`connected_to` another node or device, link type, port), location, make / model / serial, purchase and warranty dates, specs, Markdown notes. |
+| **DocPage** | A Markdown notes page with tags and the nodes / devices it is about. |
 
 Schema changes are applied at startup by adding missing columns, so existing databases upgrade in place.
 
@@ -100,6 +102,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `artifacts`, `files/{path}`) |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 | `/api/insights` | `summary`, per node `metrics` and `containers` history (`?range=` 1h, 24h, 7d or 30d), `alerts`, `alert-settings` |
+| `/api/docs` | Overview (nodes merged with devices, plus issues), `nodes/{id}` details, `devices`, `pages`, `export.md` |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
 
 All `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. The token is `HOMEORCH_API_TOKEN`, or one generated on first start and kept in `<data dir>/api_token` (mode 0600). A `?token=` query parameter is also accepted on GET requests, for download links.
@@ -136,7 +139,14 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - **Alerts** (`alert_events`): node unreachable for `offline_minutes`, disk at `disk_percent`, or a container restarting `restart_count` times in `restart_window_minutes`. An event opens once per condition, posts a Home Assistant persistent notification, and closes (dismissing the notification) when the condition clears. Settings live in `app_settings` under `alerts`.
 - **Logs** are not collected: the Logs tab calls the existing `docker logs` and `docker logs -f` endpoints when asked.
 
-## 10. Technology
+## 10. Docs
+
+- **Entries** (`services/docs.py`) merge every node with its `doc_node_info` row and every `doc_devices` row. A node's IP is the one typed in the docs, else its SSH hostname when that is an address. Its services are the enabled allocations, with host ports after overrides and a link on the first TCP port (not for databases).
+- **Issues** are computed on read: the same IP on two entries, an uplink to something deleted, uplinks that loop, a warranty ended or ending within 30 days. Deleting a node or device clears uplinks and page links that pointed at it, and the API refuses an uplink to itself or to an unknown id.
+- **Network map**: the UI lays out the uplink tree top-down (leaves get a slot, parents centre over their children); entries with no uplink and nothing below them are listed separately.
+- **Export** (`GET /api/docs/export.md`): issues, the IP table, the map as a Mermaid flowchart, a section per entry, then every page with its headings demoted under the page title. Notes are rendered in the UI by a small Markdown renderer that builds React elements (no raw HTML, only http(s) links).
+
+## 11. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.
