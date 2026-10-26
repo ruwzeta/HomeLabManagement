@@ -24,6 +24,8 @@ interface Props {
   onSelect: (id: string | null) => void;
   /** Start with a new page about this node or device open. */
   draftFor?: string;
+  /** The draft passed in draftFor was saved, cancelled or left for another page. */
+  onDraftClosed: () => void;
   onChanged: () => Promise<void>;
   onOpenEntry: (e: DocEntry) => void;
 }
@@ -34,6 +36,7 @@ export const NotesView: React.FC<Props> = ({
   selectedId,
   onSelect,
   draftFor,
+  onDraftClosed,
   onChanged,
   onOpenEntry,
 }) => {
@@ -73,7 +76,7 @@ export const NotesView: React.FC<Props> = ({
       const input = { ...rest, tags: tagsText.split(',').map((t) => t.trim()).filter(Boolean) };
       const saved = id ? await api.updateDocPage(id, input) : await api.createDocPage(input);
       await onChanged();
-      setDraft(null);
+      closeDraft();
       onSelect(saved.id);
     } catch (err: any) {
       setError(err.message);
@@ -91,6 +94,11 @@ export const NotesView: React.FC<Props> = ({
     } catch (err: any) {
       setError(err.message);
     }
+  };
+
+  const closeDraft = () => {
+    setDraft(null);
+    onDraftClosed();
   };
 
   const toggleEntry = (id: string) =>
@@ -136,7 +144,7 @@ export const NotesView: React.FC<Props> = ({
             <button
               key={p.id}
               onClick={() => {
-                setDraft(null);
+                closeDraft();
                 onSelect(p.id);
               }}
               className={`w-full text-left px-2.5 py-2 rounded-lg text-sm ${
@@ -222,7 +230,7 @@ export const NotesView: React.FC<Props> = ({
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button className={btnNeutral} onClick={() => setDraft(null)} disabled={saving}>
+              <button className={btnNeutral} onClick={closeDraft} disabled={saving}>
                 Cancel
               </button>
               <button className={btnPrimary} onClick={save} disabled={saving || !draft.title.trim()}>

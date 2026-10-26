@@ -44,8 +44,9 @@ export const Docs: React.FC = () => {
   // undefined = closed, null = adding a device
   const [open, setOpen] = useState<DocEntry | null | undefined>(undefined);
   const [pageId, setPageId] = useState<string | null>(null);
-  // Bumped to remount the notes view with a new page about an entry open.
-  const [notesDraft, setNotesDraft] = useState<{ entryId: string; n: number } | null>(null);
+  // A new page about an entry to open in the notes view; bumping the key remounts it with that draft.
+  const [draftFor, setDraftFor] = useState<string | undefined>();
+  const [notesKey, setNotesKey] = useState(0);
 
   const load = useCallback(async () => {
     setError(null);
@@ -99,6 +100,8 @@ export const Docs: React.FC = () => {
 
   const openPage = (id: string) => {
     setOpen(undefined);
+    setDraftFor(undefined);
+    setNotesKey((k) => k + 1);
     setPageId(id);
     setView('notes');
   };
@@ -106,7 +109,8 @@ export const Docs: React.FC = () => {
   const newPageFor = (entryId: string) => {
     setOpen(undefined);
     setPageId(null);
-    setNotesDraft((d) => ({ entryId, n: (d?.n ?? 0) + 1 }));
+    setDraftFor(entryId);
+    setNotesKey((k) => k + 1);
     setView('notes');
   };
 
@@ -312,12 +316,13 @@ export const Docs: React.FC = () => {
 
       {view === 'notes' && (
         <NotesView
-          key={notesDraft?.n ?? 0}
+          key={notesKey}
           pages={pages}
           entries={entries}
           selectedId={pageId}
           onSelect={setPageId}
-          draftFor={notesDraft?.entryId}
+          draftFor={draftFor}
+          onDraftClosed={() => setDraftFor(undefined)}
           onChanged={load}
           onOpenEntry={setOpen}
         />

@@ -65,6 +65,7 @@ def test_validation(client):
     assert client.post("/api/docs/devices", json={"name": "x", "ip": "300.1.1.1"}).status_code == 422
     assert client.post("/api/docs/devices", json={"name": "x", "mac": "nope"}).status_code == 422
     assert client.post("/api/docs/devices", json={"name": "x", "purchase_date": "01/02/2024"}).status_code == 422
+    assert client.post("/api/docs/devices", json={"name": "x", "warranty_until": "2026-02-30"}).status_code == 422
     assert client.post("/api/docs/devices", json={"name": ""}).status_code == 422
     assert client.post("/api/docs/devices", json={"name": "x", "connected_to": "dev-missing"}).status_code == 400
     assert client.put("/api/docs/nodes/node-local", json={"connected_to": "node-local"}).status_code == 400

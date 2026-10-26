@@ -1,5 +1,6 @@
 import ipaddress
 import re
+from datetime import date
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -836,8 +837,10 @@ class DocFields(BaseModel):
     @classmethod
     def _iso_date(cls, v: str) -> str:
         v = v.strip()
-        if v and not _DATE_RE.match(v):
-            raise ValueError("Dates use the YYYY-MM-DD format")
+        if v:
+            if not _DATE_RE.match(v):
+                raise ValueError("Dates use the YYYY-MM-DD format")
+            date.fromisoformat(v)  # rejects days that don't exist, e.g. 2026-02-30
         return v
 
     @field_validator("connected_to")
