@@ -48,6 +48,11 @@ import type {
   InsightsSummary,
   AlertSettings,
   AlertEvent,
+  DocsOverview,
+  DocFields,
+  DocDeviceInput,
+  DocPage,
+  DocPageInput,
 } from './types';
 
 const API_BASE = '/api';
@@ -341,4 +346,26 @@ export const api = {
   getAlertSettings: () => json<AlertSettings>('/insights/alert-settings'),
   saveAlertSettings: (cfg: AlertSettings) =>
     json<AlertSettings>('/insights/alert-settings', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getDocs: () => json<DocsOverview>('/docs'),
+  saveNodeDocs: (nodeId: string, fields: DocFields) =>
+    json<unknown>(`/docs/nodes/${enc(nodeId)}`, { method: 'PUT', body: JSON.stringify(fields) }),
+  createDocDevice: (device: DocDeviceInput) =>
+    json<unknown>('/docs/devices', { method: 'POST', body: JSON.stringify(device) }),
+  updateDocDevice: (id: string, device: DocDeviceInput) =>
+    json<unknown>(`/docs/devices/${enc(id)}`, { method: 'PUT', body: JSON.stringify(device) }),
+  deleteDocDevice: async (id: string) => {
+    await apiFetch(`/docs/devices/${enc(id)}`, { method: 'DELETE' });
+  },
+  getDocPages: () => json<DocPage[]>('/docs/pages'),
+  createDocPage: (page: DocPageInput) =>
+    json<DocPage>('/docs/pages', { method: 'POST', body: JSON.stringify(page) }),
+  updateDocPage: (id: string, page: DocPageInput) =>
+    json<DocPage>(`/docs/pages/${enc(id)}`, { method: 'PUT', body: JSON.stringify(page) }),
+  deleteDocPage: async (id: string) => {
+    await apiFetch(`/docs/pages/${enc(id)}`, { method: 'DELETE' });
+  },
+  docsExportUrl(): string {
+    const token = getToken();
+    return `${API_BASE}/docs/export.md${token ? `?token=${enc(token)}` : ''}`;
+  },
 };

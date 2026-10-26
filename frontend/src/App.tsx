@@ -14,6 +14,7 @@ import { Media } from './components/Media';
 import { OsUpdates } from './components/OsUpdates';
 import { Analytics } from './components/Analytics';
 import { Logs } from './components/Logs';
+import { Docs } from './components/Docs';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
@@ -26,7 +27,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'logs';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'logs' | 'docs';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -306,6 +307,8 @@ export function App() {
               initialContainer={logsTarget?.container}
             />
           )}
+
+          {activeTab === 'docs' && <Docs />}
 
           {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
 

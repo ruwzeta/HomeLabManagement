@@ -824,3 +824,89 @@ export interface AlertEvent {
   resolved_at: string | null;
   notified: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Docs
+// ---------------------------------------------------------------------------
+
+export type DocKind =
+  | 'router' | 'modem' | 'switch' | 'access_point' | 'firewall' | 'server' | 'nas' | 'desktop' | 'laptop'
+  | 'vm' | 'phone' | 'tablet' | 'tv' | 'console' | 'iot' | 'printer' | 'ups' | 'other';
+export type IpAssignment = 'static' | 'reserved' | 'dhcp' | 'unknown';
+export type LinkType = 'ethernet' | 'wifi' | 'virtual' | 'other';
+
+export interface DocFields {
+  kind: DocKind;
+  ip: string;
+  mac: string;
+  ip_assignment: IpAssignment;
+  vlan: string;
+  connected_to: string | null;
+  link: LinkType;
+  port: string;
+  location: string;
+  manufacturer: string;
+  model: string;
+  serial: string;
+  purchase_date: string;
+  warranty_until: string;
+  specs: string;
+  notes: string;
+}
+
+export interface DocDeviceInput extends DocFields {
+  name: string;
+}
+
+export interface DocService {
+  id: string;
+  name: string;
+  ports: string[];
+  url: string | null;
+}
+
+export interface DocNodeFacts {
+  hostname: string;
+  os_type: string;
+  status: string;
+  cpu_cores: number;
+  ram_gb: number;
+  disk_gb: number;
+  gpu: string;
+  docker_version: string | null;
+  last_checked: string | null;
+  services: DocService[];
+}
+
+export interface DocEntry extends DocFields {
+  id: string;
+  source: 'node' | 'device';
+  name: string;
+  ip_source: 'docs' | 'node' | 'none';
+  updated_at: string | null;
+  node: DocNodeFacts | null;
+}
+
+export interface DocIssue {
+  kind: 'duplicate_ip' | 'missing_link' | 'link_loop' | 'warranty';
+  entry_ids: string[];
+  message: string;
+}
+
+export interface DocsOverview {
+  entries: DocEntry[];
+  issues: DocIssue[];
+}
+
+export interface DocPageInput {
+  title: string;
+  body: string;
+  entry_ids: string[];
+  tags: string[];
+}
+
+export interface DocPage extends DocPageInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+}

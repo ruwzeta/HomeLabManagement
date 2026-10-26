@@ -11,7 +11,7 @@ import aiosqlite
 
 from app.config import settings
 from app.models import (
-    AlertEvent, DeploymentLog, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeUpdateState, ServiceAllocation,
+    AlertEvent, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
     ServiceTemplate, UpdateRun,
 )
 from app.services.catalog import BUILTIN_IDS, merge_catalog
@@ -55,6 +55,7 @@ NODE_METRIC_COLUMNS = [
 CONTAINER_METRIC_COLUMNS = ["cpu_percent", "mem_mb", "net_rx_bps", "net_tx_bps"]
 
 ML_TABLES = {"ml_datasets": MLDataset, "ml_plans": MLPlan, "ml_runs": MLRun}
+DOC_TABLES = {"doc_node_info": NodeDocInfo, "doc_devices": DocDevice, "doc_pages": DocPage}
 
 
 def now_iso() -> str:
@@ -238,6 +239,13 @@ async def init_db() -> None:
                 data TEXT NOT NULL
             )
         """)
+        for table in DOC_TABLES:
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    id TEXT PRIMARY KEY,
+                    data TEXT NOT NULL
+                )
+            """)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -333,8 +341,11 @@ async def delete_node(node_id: str) -> bool:
         cursor = await db.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
         await db.execute("UPDATE allocations SET node_id = NULL WHERE node_id = ?", (node_id,))
         await db.execute("DELETE FROM node_updates WHERE node_id = ?", (node_id,))
+        await db.execute("DELETE FROM doc_node_info WHERE id = ?", (node_id,))
         await db.commit()
-        return cursor.rowcount > 0
+        deleted = cursor.rowcount > 0
+    await unlink_doc_entry(node_id)
+    return deleted
 
 
 # ---------------------------------------------------------------------------
@@ -641,6 +652,57 @@ async def delete_ml(table: str, item_id: str) -> bool:
         cursor = await db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
         await db.commit()
         return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Docs: per-node details, extra devices and notes pages (one JSON document per row)
+# ---------------------------------------------------------------------------
+
+def _doc_key(item) -> str:
+    return item.node_id if isinstance(item, NodeDocInfo) else item.id
+
+
+async def save_doc(table: str, item):
+    async with connect() as db:
+        await db.execute(
+            f"INSERT INTO {table} (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (_doc_key(item), item.model_dump_json()),
+        )
+        await db.commit()
+    return item
+
+
+async def get_doc(table: str, item_id: str):
+    async with connect() as db:
+        cursor = await db.execute(f"SELECT data FROM {table} WHERE id = ?", (item_id,))
+        r = await cursor.fetchone()
+    return DOC_TABLES[table].model_validate_json(r["data"]) if r else None
+
+
+async def list_docs(table: str) -> list:
+    async with connect() as db:
+        cursor = await db.execute(f"SELECT data FROM {table}")
+        return [DOC_TABLES[table].model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def delete_doc(table: str, item_id: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def unlink_doc_entry(entry_id: str) -> None:
+    """Drops references to a removed node or device: uplinks pointing at it and page links."""
+    for table in ("doc_node_info", "doc_devices"):
+        for item in await list_docs(table):
+            if item.connected_to == entry_id:
+                item.connected_to = None
+                await save_doc(table, item)
+    for page in await list_docs("doc_pages"):
+        if entry_id in page.entry_ids:
+            page.entry_ids = [e for e in page.entry_ids if e != entry_id]
+            await save_doc("doc_pages", page)
 
 
 # ---------------------------------------------------------------------------
