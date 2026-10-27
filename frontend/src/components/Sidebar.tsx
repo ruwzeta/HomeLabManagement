@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
   SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight, ScrollText,
-  BarChart3, BookOpen,
+  BarChart3, BookOpen, Archive,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -15,6 +15,7 @@ interface SidebarProps {
   activeServicesCount: number;
   hasErrors: boolean;
   securityUpdates: number;
+  backupProblems: number;
   openAlerts: number;
 }
 
@@ -46,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeServicesCount,
   hasErrors,
   securityUpdates,
+  backupProblems,
   openAlerts,
 }) => {
   const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -95,6 +97,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: PackageCheck,
           badge: securityUpdates,
           title: securityUpdates ? `${securityUpdates} security update(s) pending` : undefined,
+        },
+        {
+          tab: 'backups',
+          label: 'Backups',
+          icon: Archive,
+          badge: backupProblems,
+          title: backupProblems ? `${backupProblems} backup job(s) failing or overdue` : undefined,
         },
       ],
     },
