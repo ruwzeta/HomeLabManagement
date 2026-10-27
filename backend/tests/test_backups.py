@@ -397,3 +397,36 @@ def test_scheduler_runs_due_jobs_once(client, fake_executor):
     assert stored.last_status == "success"
     runs = asyncio.run(db.list_backup_runs(job_id=job["id"]))
     assert runs[0].trigger == "schedule"
+
+
+def test_failed_restart_of_stopped_containers_fails_the_run(client, fake_executor):
+    started = []
+
+    def ps(_):  # postgres is running until the backup stops it, and doesn't come back
+        return CommandResult(0, "nginx\n" if started else "postgres\nnginx\n", "")
+
+    def start(_):
+        started.append(True)
+        return CommandResult(1, "", "Error: cannot start postgres")
+
+    fake_executor([(r"^docker start", start), (r"docker ps --format", ps)] + restic_rules())
+    nas = add_node(client)
+    job = add_job(client, nas["id"], add_target(client, nas["id"])["id"], stop_containers=["postgres"])
+    run, log = run_and_wait(client, f"/api/backups/jobs/{job['id']}/run")
+    assert run["snapshot_id"] == SNAPSHOT_ID
+    assert run["status"] == "error" and "Couldn't start postgres again" in run["summary"]
+    assert client.get("/api/backups").json()["jobs"][0]["last_status"] == "error"
+
+
+def test_cancel_removes_the_container_before_cleanup(fake_executor):
+    import threading
+    from app.models import Node
+    fake = fake_executor([])
+    node = Node(id="n", name="n", hostname="h", ssh_user="u")
+    session = restic.Session(executor=fake, node=node, repo=restic.Repo(env={}), run_id="run1", env_file="/x.env")
+    stop = threading.Event()
+    stop.set()
+    fake.stream = lambda command, stop=None: iter(())  # the SSH stream returns at once when stopped
+    with pytest.raises(restic.Cancelled):
+        list(restic._stream(session, "docker run ...", stop, []))
+    assert fake.commands == ["docker ps -q --filter label=homeorch.backup=run1 | xargs -r docker rm -f"]
