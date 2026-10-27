@@ -166,6 +166,10 @@ async def _start(kind: str, trigger: str, node: Node, target: BackupTarget, job_
             await asyncio.to_thread(thread)
             if active.stop.is_set() and outcome.status not in ("success", "warning"):
                 outcome.status, outcome.summary = "cancelled", "Cancelled."
+            if outcome.restart_failed:
+                outcome.status = "error"
+                outcome.summary = (f"{outcome.summary} Couldn't start {', '.join(outcome.restart_failed)} "
+                                   "again: start them by hand.").strip()
             run.status = outcome.status  # type: ignore[assignment]
             run.summary = outcome.summary or ("Done." if outcome.status == "success" else "Failed.")
             run.snapshot_id = outcome.snapshot_id

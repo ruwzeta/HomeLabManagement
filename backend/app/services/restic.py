@@ -260,6 +260,8 @@ class Outcome:
     snapshot_id: Optional[str] = None
     stats: Optional[BackupStats] = None
     initialized: bool = False
+    # Containers stopped for the run that couldn't be started again: the run is reported as failed.
+    restart_failed: List[str] = field(default_factory=list)
 
 
 class Cancelled(Exception):
@@ -279,6 +281,9 @@ def _stream(session: Session, command: str, stop: threading.Event, codes: List[i
         if out:
             yield out
     if stop.is_set():
+        # The container outlives our SSH channel: remove it before any cleanup (such as starting
+        # the stopped containers again) can run, so a cancelled restore never writes under a live app.
+        remove_containers(session.executor, session.run_id)
         raise Cancelled()
     codes.append(-1)
 
@@ -359,12 +364,14 @@ def _stop_containers(executor: ex.Executor, names: List[str]) -> Iterator[str]:
             raise BackupError(f"Couldn't stop {', '.join(names)}: {(result.stderr or result.stdout).strip()[-300:]}")
 
 
-def _start_containers(executor: ex.Executor, names: List[str]) -> Iterator[str]:
+def _start_containers(executor: ex.Executor, names: List[str], outcome: Outcome) -> Iterator[str]:
     if names:
         yield f"Starting {', '.join(names)} again...\n"
         result = executor.run("docker start " + " ".join(shlex.quote(n) for n in names), timeout=180)
         if not result.ok:
-            yield f"WARNING: couldn't start them again: {(result.stderr or result.stdout).strip()[-300:]}\n"
+            running = set(_containers_running(executor, names))
+            outcome.restart_failed += [n for n in names if n not in running and n not in outcome.restart_failed]
+            yield f"ERROR: couldn't start them again: {(result.stderr or result.stdout).strip()[-300:]}\n"
 
 
 def run_backup(node: Node, job: BackupJob, target: BackupTarget, target_node: Optional[Node], run_id: str,
@@ -414,7 +421,7 @@ def run_backup(node: Node, job: BackupJob, target: BackupTarget, target_node: Op
         codes = []
         yield from _stream(session, session.docker(args + ["--"] + paths, mounts), stop, codes,
                            transform=_format_backup_line(stats, holder))
-        yield from _start_containers(executor, stopped)
+        yield from _start_containers(executor, stopped, outcome)
         stopped = []
         code = codes[-1]
         if code not in (0, EXIT_INCOMPLETE) or not holder.get("snapshot_id"):
@@ -440,7 +447,7 @@ def run_backup(node: Node, job: BackupJob, target: BackupTarget, target_node: Op
                 outcome.summary += f" Retention (forget) failed with exit {codes[-1]}."
     finally:
         if stopped:
-            yield from _start_containers(executor, stopped)
+            yield from _start_containers(executor, stopped, outcome)
         if staged_db:
             executor.run(f"rm -f {shlex.quote(staged_remote)}", timeout=30)
         executor.close()
@@ -502,7 +509,7 @@ def run_restore(node: Node, target: BackupTarget, target_node: Optional[Node], r
                 args += ["--include", include]
             yield f"Restoring {strip_prefix(include) if include else 'the snapshot'} in place on {node.name}...\n"
             yield from _stream(session, session.docker(args, mounts), stop, codes)
-            yield from _start_containers(executor, stopped)
+            yield from _start_containers(executor, stopped, outcome)
             stopped = []
         if codes[-1] != 0:
             raise BackupError(f"restic restore failed (exit {codes[-1]}).")
@@ -511,7 +518,7 @@ def run_restore(node: Node, target: BackupTarget, target_node: Optional[Node], r
                            else f"Restored in place on {node.name}.")
     finally:
         if stopped:
-            yield from _start_containers(executor, stopped)
+            yield from _start_containers(executor, stopped, outcome)
         executor.close()
 
 
@@ -574,8 +581,12 @@ def human_bytes(n: Optional[float]) -> str:
     return f"{n:.1f} TB"
 
 
-def cancel(node: Node, run_id: str) -> None:
+def remove_containers(executor: ex.Executor, run_id: str) -> None:
     """Removes the run's restic container (it would otherwise keep going without its SSH session)."""
+    executor.run(f"docker ps -q --filter label=homeorch.backup={shlex.quote(run_id)} | xargs -r docker rm -f",
+                 timeout=60)
+
+
+def cancel(node: Node, run_id: str) -> None:
     with ex.get_executor(node, timeout=15) as executor:
-        executor.run(f"docker ps -q --filter label=homeorch.backup={shlex.quote(run_id)} | xargs -r docker rm -f",
-                     timeout=60)
+        remove_containers(executor, run_id)
