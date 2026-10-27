@@ -927,3 +927,202 @@ class DocPage(DocPageCreate):
     id: str
     created_at: str
     updated_at: str
+
+
+# ---------------------------------------------------------------------------
+# Backups: restic repositories, backup jobs, runs and snapshots
+# ---------------------------------------------------------------------------
+
+BackupTargetKind = Literal["node", "rest", "s3"]
+BackupSourceKind = Literal["path", "volume", "homeorch"]
+BackupRunKind = Literal["backup", "restore", "check"]
+BackupRunStatus = Literal["running", "success", "warning", "error", "cancelled"]
+DOCKER_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+# A value that goes on one line of a Docker env file.
+_ONE_LINE = r"^[^\n\r\x00]*$"
+
+
+class BackupTargetCreate(BaseModel):
+    """A restic repository: a folder on one of the nodes, a restic REST server, or S3-compatible storage."""
+    name: str = Field(min_length=1, max_length=80)
+    kind: BackupTargetKind = "node"
+    # node: the node holding the repository folder. rest / s3: the node that lists, checks and restores.
+    node_id: str
+    path: str = Field(default="", pattern=r"^((/|\./)[^:\x00\n]*)?$")  # node: repository folder
+    url: str = Field(default="", max_length=500, pattern=r"^\S*$")  # rest:http://host:8000/repo, s3:https://host/bucket
+    # Write-only: never returned by the API.
+    access_key_id: Optional[str] = Field(default=None, max_length=200, pattern=_ONE_LINE)
+    secret_access_key: Optional[str] = Field(default=None, max_length=200, pattern=_ONE_LINE)
+    # Repository password. Generated when left empty, and only settable before the repository exists.
+    password: Optional[str] = Field(default=None, max_length=200, pattern=_ONE_LINE)
+
+    @field_validator("url")
+    @classmethod
+    def _repo_url(cls, v: str) -> str:
+        if v and not re.match(r"^(rest:https?://|s3:)", v):
+            raise ValueError("Use a restic repository URL starting with rest:http(s):// or s3:")
+        return v
+
+
+class BackupTarget(BackupTargetCreate):
+    id: str
+    created_at: str
+    updated_at: str
+    initialized: bool = False
+    last_checked: Optional[str] = None
+    last_error: Optional[str] = None
+    snapshot_count: Optional[int] = None
+
+
+class BackupTargetPublic(BackupTarget):
+    has_password: bool = False
+    has_secret_access_key: bool = False
+
+    @classmethod
+    def from_target(cls, t: BackupTarget) -> "BackupTargetPublic":
+        return cls(**{**t.model_dump(), "password": None, "secret_access_key": None},
+                   has_password=bool(t.password), has_secret_access_key=bool(t.secret_access_key))
+
+
+class BackupSource(BaseModel):
+    kind: BackupSourceKind
+    # path: folder or file on the node (absolute, or ./ relative to its deploy dir). volume: Docker volume name.
+    value: str = Field(default="", max_length=500)
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, v: str, info) -> str:
+        kind = info.data.get("kind")
+        if kind == "path" and not re.match(NODE_PATH_PATTERN, v):
+            raise ValueError("A path must be absolute (or start with ./) and can't contain ':'")
+        if kind == "volume" and not re.match(DOCKER_NAME_PATTERN, v):
+            raise ValueError(f"Not a Docker volume name: {v!r}")
+        return "" if kind == "homeorch" else v
+
+
+class BackupSchedule(BaseModel):
+    enabled: bool = False
+    days: list[Weekday] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    time: str = Field(default="02:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class BackupRetention(BaseModel):
+    """restic forget --keep-* for this job's snapshots. All zero keeps everything."""
+    keep_last: int = Field(default=0, ge=0, le=1000)
+    keep_daily: int = Field(default=7, ge=0, le=1000)
+    keep_weekly: int = Field(default=4, ge=0, le=1000)
+    keep_monthly: int = Field(default=6, ge=0, le=1000)
+    keep_yearly: int = Field(default=0, ge=0, le=100)
+    prune: bool = True  # free the space right away (takes an exclusive lock on the repository)
+
+
+class BackupJobCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    node_id: str  # the node holding the data; restic runs there
+    target_id: str
+    sources: list[BackupSource] = Field(min_length=1, max_length=30)
+    # restic --exclude patterns. Absolute ones are host paths, e.g. /srv/nextcloud/cache.
+    excludes: list[str] = Field(default=[], max_length=50)
+    # Stopped before the backup (and an in-place restore) and started again afterwards, e.g. databases.
+    stop_containers: list[str] = Field(default=[], max_length=30)
+    schedule: BackupSchedule = BackupSchedule()
+    retention: BackupRetention = BackupRetention()
+
+    @field_validator("excludes")
+    @classmethod
+    def _excludes(cls, v: list[str]) -> list[str]:
+        out = []
+        for pattern in v:
+            pattern = pattern.strip()
+            if not pattern:
+                continue
+            if len(pattern) > 300 or not re.match(_ONE_LINE, pattern):
+                raise ValueError(f"Not an exclude pattern: {pattern!r}")
+            out.append(pattern)
+        return out
+
+    @field_validator("stop_containers")
+    @classmethod
+    def _containers(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not re.match(DOCKER_NAME_PATTERN, name):
+                raise ValueError(f"Not a container name: {name!r}")
+        return list(dict.fromkeys(v))
+
+
+class BackupJob(BackupJobCreate):
+    id: str
+    created_at: str
+    updated_at: str
+    last_run_id: Optional[str] = None
+    last_run_at: Optional[str] = None
+    last_status: Optional[BackupRunStatus] = None
+    last_summary: str = ""
+    last_success_at: Optional[str] = None
+    last_snapshot_id: Optional[str] = None
+    last_scheduled_at: Optional[str] = None  # the schedule slot last handled
+
+
+class BackupJobView(BackupJob):
+    node_name: str = ""
+    target_name: str = ""
+    next_run: Optional[str] = None
+    overdue: bool = False  # scheduled, but no successful backup for longer than the schedule allows
+    running_run_id: Optional[str] = None
+
+
+class BackupStats(BaseModel):
+    files_new: int = 0
+    files_changed: int = 0
+    files_unmodified: int = 0
+    data_added: int = 0  # bytes added to the repository (after dedup and compression)
+    total_files_processed: int = 0
+    total_bytes_processed: int = 0
+    duration_seconds: float = 0
+    errors: int = 0  # files that couldn't be read
+
+
+class BackupRun(BaseModel):
+    id: str
+    kind: BackupRunKind
+    trigger: Literal["manual", "schedule"] = "manual"
+    job_id: Optional[str] = None
+    target_id: str
+    node_id: str
+    started_at: str
+    finished_at: Optional[str] = None
+    status: BackupRunStatus = "running"
+    summary: str = ""
+    snapshot_id: Optional[str] = None
+    stats: Optional[BackupStats] = None
+    log: str = ""
+
+
+class BackupSnapshot(BaseModel):
+    id: str
+    short_id: str
+    time: str
+    hostname: str
+    node_id: Optional[str] = None  # the node it came from, when it is still known
+    job_id: Optional[str] = None
+    paths: list[str] = []
+    tags: list[str] = []
+    files: Optional[int] = None
+    size: Optional[int] = None  # bytes processed by that backup
+
+
+class BackupOverview(BaseModel):
+    jobs: list[BackupJobView]
+    targets: list[BackupTargetPublic]
+    running: list[BackupRun]
+
+
+class RestoreRequest(BaseModel):
+    snapshot_id: str = Field(pattern=r"^[0-9a-f]{8,64}$")
+    # Where to run the restore. Defaults to the node the snapshot came from.
+    node_id: Optional[str] = None
+    # folder: into a new folder on the node. in_place: back where the files came from (overwrites them).
+    mode: Literal["folder", "in_place"] = "folder"
+    target_path: str = Field(default="", pattern=r"^((/|\./)[^:\x00\n]*)?$")  # folder mode
+    # Only this path from the snapshot (as listed in the snapshot, e.g. /hostfs/srv/data/photos).
+    include: str = Field(default="", max_length=500, pattern=r"^(/[^\x00\n]*)?$")

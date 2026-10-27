@@ -103,6 +103,10 @@ class Settings(BaseModel):
     # Sample every node's metrics each minute for the Analytics tab and alerts.
     metrics_sampler: bool = _env_bool("HOMEORCH_METRICS_SAMPLER", True)
 
+    # Scheduled backups, and the restic image that runs every backup, restore and check on the nodes.
+    backup_scheduler: bool = _env_bool("HOMEORCH_BACKUP_SCHEDULER", True)
+    restic_image: str = os.environ.get("HOMEORCH_RESTIC_IMAGE", "restic/restic:0.18.0")
+
     # Timeouts (seconds) for remote commands.
     command_timeout: int = int(os.environ.get("HOMEORCH_COMMAND_TIMEOUT", "30"))
     ssh_connect_timeout: int = int(os.environ.get("HOMEORCH_SSH_CONNECT_TIMEOUT", "8"))

@@ -46,6 +46,10 @@ class FakeExecutor(ex.Executor):
     def write_file(self, path, content, mode=0o644):
         self.files[path] = content
 
+    def upload_file(self, local_path, path, mode=0o600):
+        with open(local_path, "rb") as f:
+            self.files[path] = f.read()
+
     def realpath(self, path):
         return self.symlinks.get(path, posixpath.normpath(path))
 

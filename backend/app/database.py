@@ -1,8 +1,10 @@
+import asyncio
 import json
 import logging
 import os
 import secrets as pysecrets
 import socket
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncIterator, Dict, Iterable, List, Optional
@@ -11,7 +13,7 @@ import aiosqlite
 
 from app.config import settings
 from app.models import (
-    AlertEvent, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
+    AlertEvent, BackupJob, BackupRun, BackupTarget, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
     ServiceTemplate, UpdateRun,
 )
 from app.services.catalog import BUILTIN_IDS, merge_catalog
@@ -56,6 +58,7 @@ CONTAINER_METRIC_COLUMNS = ["cpu_percent", "mem_mb", "net_rx_bps", "net_tx_bps"]
 
 ML_TABLES = {"ml_datasets": MLDataset, "ml_plans": MLPlan, "ml_runs": MLRun}
 DOC_TABLES = {"doc_node_info": NodeDocInfo, "doc_devices": DocDevice, "doc_pages": DocPage}
+BACKUP_TABLES = {"backup_targets": BackupTarget, "backup_jobs": BackupJob}
 
 
 def now_iso() -> str:
@@ -246,6 +249,24 @@ async def init_db() -> None:
                     data TEXT NOT NULL
                 )
             """)
+        for table in BACKUP_TABLES:
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    data TEXT NOT NULL
+                )
+            """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS backup_runs (
+                id TEXT PRIMARY KEY,
+                job_id TEXT,
+                target_id TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("CREATE INDEX IF NOT EXISTS backup_runs_started ON backup_runs (started_at)")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -703,6 +724,95 @@ async def unlink_doc_entry(entry_id: str) -> None:
         if entry_id in page.entry_ids:
             page.entry_ids = [e for e in page.entry_ids if e != entry_id]
             await save_doc("doc_pages", page)
+
+
+# ---------------------------------------------------------------------------
+# Backups: targets and jobs (one JSON document per row), runs
+# ---------------------------------------------------------------------------
+
+async def save_backup(table: str, item):
+    async with connect() as db:
+        await db.execute(
+            f"INSERT INTO {table} (id, created_at, data) VALUES (?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (item.id, item.created_at, item.model_dump_json()),
+        )
+        await db.commit()
+    return item
+
+
+async def get_backup(table: str, item_id: str):
+    async with connect() as db:
+        cursor = await db.execute(f"SELECT data FROM {table} WHERE id = ?", (item_id,))
+        r = await cursor.fetchone()
+    return BACKUP_TABLES[table].model_validate_json(r["data"]) if r else None
+
+
+async def list_backups(table: str) -> list:
+    async with connect() as db:
+        cursor = await db.execute(f"SELECT data FROM {table} ORDER BY created_at")
+        return [BACKUP_TABLES[table].model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def delete_backup(table: str, item_id: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def save_backup_run(run: BackupRun) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO backup_runs (id, job_id, target_id, started_at, data) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (run.id, run.job_id, run.target_id, run.started_at, run.model_dump_json()),
+        )
+        await db.commit()
+
+
+async def get_backup_run(run_id: str) -> Optional[BackupRun]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM backup_runs WHERE id = ?", (run_id,))
+        r = await cursor.fetchone()
+    return BackupRun.model_validate_json(r["data"]) if r else None
+
+
+async def list_backup_runs(job_id: Optional[str] = None, target_id: Optional[str] = None,
+                           limit: int = 50, status: Optional[str] = None) -> List[BackupRun]:
+    query = "SELECT data FROM backup_runs"
+    where, params = [], []
+    if job_id:
+        where.append("job_id = ?")
+        params.append(job_id)
+    if target_id:
+        where.append("target_id = ?")
+        params.append(target_id)
+    if status:
+        where.append("json_extract(data, '$.status') = ?")
+        params.append(status)
+    if where:
+        query += " WHERE " + " AND ".join(where)
+    query += " ORDER BY started_at DESC LIMIT ?"
+    params.append(limit)
+    async with connect() as db:
+        cursor = await db.execute(query, params)
+        return [BackupRun.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+async def snapshot_database(dest: str) -> None:
+    """A consistent copy of HomeOrch's database (SQLite online backup), even while it is in use."""
+    def copy() -> None:
+        src = sqlite3.connect(settings.db_path)
+        out = sqlite3.connect(dest)
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+            src.close()
+        os.chmod(dest, 0o600)
+
+    await asyncio.to_thread(copy)
 
 
 # ---------------------------------------------------------------------------

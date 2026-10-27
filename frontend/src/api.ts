@@ -53,6 +53,15 @@ import type {
   DocDeviceInput,
   DocPage,
   DocPageInput,
+  BackupOverview,
+  BackupTarget,
+  BackupTargetInput,
+  BackupJob,
+  BackupJobInput,
+  BackupRun,
+  BackupSnapshot,
+  RestoreRequest,
+  StartedBackupRun,
 } from './types';
 
 const API_BASE = '/api';
@@ -363,6 +372,32 @@ export const api = {
     json<DocPage>(`/docs/pages/${enc(id)}`, { method: 'PUT', body: JSON.stringify(page) }),
   deleteDocPage: async (id: string) => {
     await apiFetch(`/docs/pages/${enc(id)}`, { method: 'DELETE' });
+  },
+  // Backups
+  getBackups: () => json<BackupOverview>('/backups'),
+  createBackupTarget: (t: BackupTargetInput) =>
+    json<BackupTarget>('/backups/targets', { method: 'POST', body: JSON.stringify(t) }),
+  updateBackupTarget: (id: string, t: BackupTargetInput) =>
+    json<BackupTarget>(`/backups/targets/${enc(id)}`, { method: 'PUT', body: JSON.stringify(t) }),
+  deleteBackupTarget: (id: string) => json<{ message: string }>(`/backups/targets/${enc(id)}`, { method: 'DELETE' }),
+  getBackupTargetPassword: (id: string) => json<{ password: string }>(`/backups/targets/${enc(id)}/password`),
+  getBackupSnapshots: (id: string) => json<BackupSnapshot[]>(`/backups/targets/${enc(id)}/snapshots`),
+  checkBackupTarget: (id: string, readDataPercent = 0) =>
+    json<StartedBackupRun>(`/backups/targets/${enc(id)}/check?read_data_percent=${readDataPercent}`, { method: 'POST' }),
+  restoreBackup: (targetId: string, req: RestoreRequest) =>
+    json<StartedBackupRun>(`/backups/targets/${enc(targetId)}/restore`, { method: 'POST', body: JSON.stringify(req) }),
+  createBackupJob: (j: BackupJobInput) => json<BackupJob>('/backups/jobs', { method: 'POST', body: JSON.stringify(j) }),
+  updateBackupJob: (id: string, j: BackupJobInput) =>
+    json<BackupJob>(`/backups/jobs/${enc(id)}`, { method: 'PUT', body: JSON.stringify(j) }),
+  deleteBackupJob: (id: string) => json<{ message: string }>(`/backups/jobs/${enc(id)}`, { method: 'DELETE' }),
+  runBackupJob: (id: string) => json<StartedBackupRun>(`/backups/jobs/${enc(id)}/run`, { method: 'POST' }),
+  getBackupRuns: (limit = 50) => json<BackupRun[]>(`/backups/runs?limit=${limit}`),
+  getBackupRun: (id: string) => json<BackupRun>(`/backups/runs/${enc(id)}`),
+  cancelBackupRun: (id: string) => json<{ message: string }>(`/backups/runs/${enc(id)}/cancel`, { method: 'POST' }),
+  backupRunStreamPath: (runId: string) => `/backups/runs/${enc(runId)}/stream`,
+  homeorchDatabaseUrl(): string {
+    const token = getToken();
+    return `${API_BASE}/backups/homeorch.db${token ? `?token=${enc(token)}` : ''}`;
   },
   docsExportUrl(): string {
     const token = getToken();

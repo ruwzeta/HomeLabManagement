@@ -910,3 +910,143 @@ export interface DocPage extends DocPageInput {
   created_at: string;
   updated_at: string;
 }
+
+// ---------------------------------------------------------------------------
+// Backups (restic)
+// ---------------------------------------------------------------------------
+
+export type BackupTargetKind = 'node' | 'rest' | 's3';
+export type BackupSourceKind = 'path' | 'volume' | 'homeorch';
+export type BackupRunKind = 'backup' | 'restore' | 'check';
+export type BackupRunStatus = 'running' | 'success' | 'warning' | 'error' | 'cancelled';
+
+export interface BackupTargetInput {
+  name: string;
+  kind: BackupTargetKind;
+  node_id: string;
+  path: string;
+  url: string;
+  access_key_id?: string | null;
+  secret_access_key?: string | null;
+  password?: string | null;
+}
+
+export interface BackupTarget extends BackupTargetInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  initialized: boolean;
+  last_checked: string | null;
+  last_error: string | null;
+  snapshot_count: number | null;
+  has_password: boolean;
+  has_secret_access_key: boolean;
+}
+
+export interface BackupSource {
+  kind: BackupSourceKind;
+  value: string;
+}
+
+export interface BackupSchedule {
+  enabled: boolean;
+  days: Weekday[];
+  time: string;
+}
+
+export interface BackupRetention {
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  keep_yearly: number;
+  prune: boolean;
+}
+
+export interface BackupJobInput {
+  name: string;
+  node_id: string;
+  target_id: string;
+  sources: BackupSource[];
+  excludes: string[];
+  stop_containers: string[];
+  schedule: BackupSchedule;
+  retention: BackupRetention;
+}
+
+export interface BackupJob extends BackupJobInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  last_run_id: string | null;
+  last_run_at: string | null;
+  last_status: BackupRunStatus | null;
+  last_summary: string;
+  last_success_at: string | null;
+  last_snapshot_id: string | null;
+  node_name: string;
+  target_name: string;
+  next_run: string | null;
+  overdue: boolean;
+  running_run_id: string | null;
+}
+
+export interface BackupStats {
+  files_new: number;
+  files_changed: number;
+  files_unmodified: number;
+  data_added: number;
+  total_files_processed: number;
+  total_bytes_processed: number;
+  duration_seconds: number;
+  errors: number;
+}
+
+export interface BackupRun {
+  id: string;
+  kind: BackupRunKind;
+  trigger: 'manual' | 'schedule';
+  job_id: string | null;
+  target_id: string;
+  node_id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: BackupRunStatus;
+  summary: string;
+  snapshot_id: string | null;
+  stats: BackupStats | null;
+  log: string;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  short_id: string;
+  time: string;
+  hostname: string;
+  node_id: string | null;
+  job_id: string | null;
+  paths: string[];
+  tags: string[];
+  files: number | null;
+  size: number | null;
+}
+
+export interface BackupOverview {
+  jobs: BackupJob[];
+  targets: BackupTarget[];
+  running: BackupRun[];
+}
+
+export interface RestoreRequest {
+  snapshot_id: string;
+  node_id?: string | null;
+  mode: 'folder' | 'in_place';
+  target_path: string;
+  include: string;
+}
+
+export interface StartedBackupRun {
+  run_id: string;
+  node_id: string;
+  kind: BackupRunKind;
+}
