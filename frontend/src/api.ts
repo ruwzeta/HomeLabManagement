@@ -459,6 +459,7 @@ export const api = {
       xhr.send(file);
     });
   },
+  retryFileTransfer: (id: string) => json<FileTransfer>(`/files/transfers/${enc(id)}/retry`, { method: 'POST' }),
   fileDownloadUrl(nodeId: string, path: string, asRoot = false): string {
     const token = getToken();
     return `${API_BASE}/files/nodes/${enc(nodeId)}/download?path=${enc(path)}&as_root=${asRoot}${token ? `&token=${enc(token)}` : ''}`;

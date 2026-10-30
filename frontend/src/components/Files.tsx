@@ -26,9 +26,24 @@ import {
   AlertCircle,
   Square,
   FolderTree,
+  ArrowLeftRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Scissors,
+  RotateCcw,
+  Keyboard,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Node, FileEntry, FileListing, FileNodeInfo, FilePreview, FileTransfer, FileTransferRequest } from '../types';
+import type {
+  Node,
+  FileConflictMode,
+  FileEntry,
+  FileListing,
+  FileNodeInfo,
+  FilePreview,
+  FileTransfer,
+  FileTransferRequest,
+} from '../types';
 
 const card = 'rounded-2xl bg-dark-800 border border-dark-700 overflow-hidden';
 const cardTitle = 'text-xs font-semibold tracking-wider uppercase text-gray-400';
@@ -48,6 +63,25 @@ interface Loc {
   nodeId: string;
   path: string;
   asRoot: boolean;
+}
+
+/** Where files come from: a node, read as the SSH user or as root. */
+interface Source {
+  nodeId: string;
+  asRoot: boolean;
+}
+
+/** What Copy / Cut put aside, to paste into any folder on any machine. */
+interface Clip extends Source {
+  nodeName: string;
+  paths: string[];
+  mode: 'copy' | 'move';
+}
+
+/** What a drag from a pane carries. */
+interface DragData extends Source {
+  pane: number;
+  paths: string[];
 }
 
 interface UploadBatch {
@@ -79,6 +113,13 @@ function bytes(n: number | null | undefined): string {
   return `${v.toFixed(1)} TB`;
 }
 
+function duration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
 function modified(iso: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -92,7 +133,7 @@ function modified(iso: string | null): string {
 
 /** '/C:/Users/me' reads as 'C:\Users\me' on Windows nodes. */
 function displayPath(path: string, windows: boolean): string {
-  if (!windows) return path;
+  if (!windows && !/^\/[A-Za-z]:(\/|$)/.test(path)) return path;
   if (path === '/') return 'This PC';
   const m = path.match(/^\/([A-Za-z]):\/?(.*)$/);
   return m ? `${m[1]}:\\${m[2].replace(/\//g, '\\')}` : path;
@@ -114,8 +155,24 @@ function joinPath(dir: string, name: string): string {
   return dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`;
 }
 
+function baseName(path: string): string {
+  return path.replace(/\/+$/, '').split('/').pop() || path;
+}
+
 function isDir(e: FileEntry): boolean {
   return e.kind === 'dir' || (e.kind === 'link' && e.target_kind === 'dir');
+}
+
+function itemsLabel(paths: string[]): string {
+  return paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} items`;
+}
+
+/** True when keys typed here belong to a text field, not to the pane's shortcuts. */
+function typingIn(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el instanceof HTMLInputElement) return el.type !== 'checkbox';
+  return el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el.isContentEditable;
 }
 
 function readStoredPanes(): Loc[] | null {
@@ -142,31 +199,49 @@ async function entryFiles(entry: FileSystemEntry, prefix: string, out: PickedFil
   }
 }
 
+/** Files dropped from the computer. Must be read before the drop handler awaits anything. */
+function droppedFiles(dt: DataTransfer): Promise<PickedFile[]> {
+  const roots = Array.from(dt.items || [])
+    .map((it) => it.webkitGetAsEntry?.())
+    .filter((x): x is FileSystemEntry => !!x);
+  const plain = Array.from(dt.files).map((file) => ({ file, rel: file.name }));
+  return (async () => {
+    if (!roots.length) return plain;
+    const picked: PickedFile[] = [];
+    for (const r of roots) await entryFiles(r, '', picked);
+    return picked;
+  })();
+}
+
+const CONFLICT_TEXT: Record<FileConflictMode, string> = {
+  skip: 'Skip it',
+  overwrite: 'Replace it',
+  rename: 'Keep both',
+};
+
 // ---------------------------------------------------------------------------
 // Files tab
 // ---------------------------------------------------------------------------
 
 export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
+  // The node list may still be loading on the first render: keep the stored panes until it arrives.
   const [locs, setLocs] = useState<Loc[]>(() => {
     const stored = readStoredPanes();
-    if (stored && stored.every((l) => nodes.some((n) => n.id === l.nodeId))) return stored;
-    const ssh = nodes.filter((n) => n.connection_type === 'ssh');
-    const first = (ssh[0] ?? nodes[0])?.id ?? '';
-    const second = (ssh[1] ?? ssh[0] ?? nodes[0])?.id ?? '';
-    return [
-      { nodeId: first, path: '.', asRoot: false },
-      { nodeId: second, path: '.', asRoot: false },
-    ];
+    if (stored && (!nodes.length || stored.every((l) => nodes.some((n) => n.id === l.nodeId)))) return stored;
+    return [0, 1].map((i) => ({ nodeId: defaultNode(nodes, i), path: '.', asRoot: false }));
   });
   const [refresh, setRefresh] = useState<[number, number]>([0, 0]);
-  const [mobilePane, setMobilePane] = useState(0);
+  const [activePane, setActivePane] = useState(0);
   const [showHidden, setShowHidden] = useState(false);
-  const [onConflict, setOnConflict] = useState<'skip' | 'overwrite'>('skip');
+  const [onConflict, setOnConflict] = useState<FileConflictMode>('skip');
+  const [clip, setClip] = useState<Clip | null>(null);
   const [transfers, setTransfers] = useState<FileTransfer[]>([]);
   const [uploads, setUploads] = useState<UploadBatch[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [showKeys, setShowKeys] = useState(false);
   const seen = useRef<Record<string, string>>({});
   const batchSeq = useRef(0);
+  const transfersRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
@@ -181,9 +256,10 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
     if (!nodes.length) return;
     setLocs((prev) =>
       prev.some((l) => !nodes.some((n) => n.id === l.nodeId))
-        ? prev.map((l) => (nodes.some((n) => n.id === l.nodeId) ? l : { nodeId: nodes[0].id, path: '.', asRoot: false }))
+        ? prev.map((l, i) => (nodes.some((n) => n.id === l.nodeId) ? l : { nodeId: defaultNode(nodes, i), path: '.', asRoot: false }))
         : prev
     );
+    setClip((c) => (c && !nodes.some((n) => n.id === c.nodeId) ? null : c));
   }, [nodes]);
 
   const setLoc = (i: number, loc: Loc) => setLocs((prev) => prev.map((l, j) => (j === i ? loc : l)));
@@ -218,9 +294,14 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
     return () => window.clearInterval(id);
   }, [active, loadTransfers]);
 
-  const startTransfer = async (from: number, sources: string[], mode: 'copy' | 'move') => {
-    const src = locs[from];
-    const dst = locs[1 - from];
+  const track = (t: FileTransfer) => {
+    seen.current[t.id] = t.status;
+    setTransfers((prev) => [t, ...prev.filter((x) => x.id !== t.id)]);
+  };
+
+  /** Copies or moves `sources` from one machine into a folder on (possibly) another. */
+  const startTransfer = async (src: Source, sources: string[], dst: Loc, mode: 'copy' | 'move') => {
+    if (!sources.length) return;
     const req: FileTransferRequest = {
       src_node_id: src.nodeId,
       sources,
@@ -233,23 +314,22 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
     };
     setError(null);
     try {
-      const t = await api.startFileTransfer(req);
-      seen.current[t.id] = t.status;
-      setTransfers((prev) => [t, ...prev]);
+      track(await api.startFileTransfer(req));
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
-  const startUploads = async (pane: number, picked: PickedFile[]) => {
+  const startUploads = async (pane: number, picked: PickedFile[], dir?: string) => {
     const loc = locs[pane];
+    const destination = dir ?? loc.path;
     const node = nodes.find((n) => n.id === loc.nodeId);
     if (!picked.length || !node) return;
     const batch: UploadBatch = {
       id: String((batchSeq.current += 1)),
       label: picked.length === 1 ? picked[0].rel : `${picked.length} files`,
       nodeName: node.name,
-      destination: loc.path,
+      destination,
       files: picked.length,
       done: 0,
       skipped: 0,
@@ -267,20 +347,29 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
     let skipped = 0;
     for (const p of picked) {
       if (batch.abort.signal.aborted) break;
-      try {
-        await api.uploadFile(loc.nodeId, joinPath(loc.path, p.rel), p.file, {
-          overwrite: onConflict === 'overwrite',
-          mkdirs: p.rel.includes('/'),
-          asRoot: loc.asRoot,
-          signal: batch.abort.signal,
-          onProgress: (sent) => update({ bytesSent: sentBefore + sent }),
-        });
-        done += 1;
-      } catch (e) {
-        const msg = (e as Error).message;
-        if (batch.abort.signal.aborted) break;
-        if (/already exists/i.test(msg)) skipped += 1;
-        else errors.push(`${p.rel}: ${msg}`);
+      let rel = p.rel;
+      // "Keep both" for uploads: ask the server for a free name by trying "name (copy)".
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await api.uploadFile(loc.nodeId, joinPath(destination, rel), p.file, {
+            overwrite: onConflict === 'overwrite',
+            mkdirs: rel.includes('/'),
+            asRoot: loc.asRoot,
+            signal: batch.abort.signal,
+            onProgress: (sent) => update({ bytesSent: sentBefore + sent }),
+          });
+          done += 1;
+        } catch (e) {
+          const msg = (e as Error).message;
+          if (batch.abort.signal.aborted) break;
+          if (/already exists/i.test(msg) && onConflict === 'rename' && attempt < 50) {
+            rel = copyName(p.rel, attempt);
+            continue;
+          }
+          if (/already exists/i.test(msg)) skipped += 1;
+          else errors.push(`${p.rel}: ${msg}`);
+        }
+        break;
       }
       sentBefore += p.file.size;
       update({ done, skipped, errors: [...errors], bytesSent: sentBefore });
@@ -300,6 +389,12 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
   }
 
   const finished = transfers.filter((t) => !['scanning', 'running'].includes(t.status)).length + uploads.filter((u) => u.status !== 'running').length;
+  const running = [
+    ...transfers.filter((t) => ['scanning', 'running'].includes(t.status)).map((t) => [t.bytes_done, t.bytes_total]),
+    ...uploads.filter((u) => u.status === 'running').map((u) => [u.bytesSent, u.bytesTotal]),
+  ];
+  const runningTotal = running.reduce((s, [, total]) => s + total, 0);
+  const runningPct = runningTotal ? Math.round((running.reduce((s, [d]) => s + d, 0) / runningTotal) * 100) : 0;
 
   return (
     <div className="space-y-4">
@@ -309,24 +404,63 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
             <FolderTree className="w-5 h-5 text-cyan-400" /> Files
           </h2>
           <p className="text-sm text-gray-400 mt-1 max-w-2xl">
-            Browse every machine over SSH (SFTP) and copy between them. Windows PCs need OpenSSH Server turned on. Drag files from
-            your computer onto a folder to upload, or between the two panes to copy.
+            Browse every machine over SSH (SFTP) and copy between them. Drag files onto a folder or the other pane, or use Copy / Cut and
+            Paste to send them to any machine. Windows PCs need OpenSSH Server turned on.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {running.length > 0 && (
+            <button
+              className={`${btn} bg-cyan-500/10 text-cyan-300 border-cyan-500/30`}
+              onClick={() => transfersRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              title="Show transfers"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin" /> {running.length} transfer{running.length === 1 ? '' : 's'} · {runningPct}%
+            </button>
+          )}
           <label className="flex items-center gap-2 text-xs text-gray-400">
             If a file exists
-            <select value={onConflict} onChange={(e) => setOnConflict(e.target.value as 'skip' | 'overwrite')} className={inputCls}>
-              <option value="skip">Skip it</option>
-              <option value="overwrite">Replace it</option>
+            <select value={onConflict} onChange={(e) => setOnConflict(e.target.value as FileConflictMode)} className={inputCls}>
+              {(Object.keys(CONFLICT_TEXT) as FileConflictMode[]).map((k) => (
+                <option key={k} value={k}>
+                  {CONFLICT_TEXT[k]}
+                </option>
+              ))}
             </select>
           </label>
-          <button className={btnNeutral} onClick={() => setShowHidden((v) => !v)} title="Show files starting with a dot">
+          <button className={btnNeutral} onClick={() => setShowHidden((v) => !v)} title="Show dotfiles and Windows system files">
             {showHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             {showHidden ? 'Hide hidden' : 'Show hidden'}
           </button>
+          <button className={`${btnNeutral} hidden lg:flex`} onClick={() => setLocs((prev) => [prev[1], prev[0]])} title="Swap the two panes">
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+          </button>
+          <button className={`${btnNeutral} hidden lg:flex`} onClick={() => setShowKeys((v) => !v)} title="Keyboard shortcuts">
+            <Keyboard className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
+
+      {showKeys && (
+        <div className={`${card} p-4 text-xs text-gray-400 grid sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1.5`}>
+          {[
+            ['Click / Ctrl+click / Shift+click', 'Select one / add / select a range'],
+            ['Double-click, Enter', 'Open folder or file'],
+            ['Backspace', 'Up one folder'],
+            ['Ctrl+A', 'Select everything'],
+            ['Ctrl+C, Ctrl+X', 'Copy or cut to the clipboard'],
+            ['Ctrl+V', 'Paste into this folder (any machine)'],
+            ['F5 / F6', 'Copy / move to the other pane'],
+            ['F2, Delete', 'Rename, delete'],
+            ['Drag + Ctrl / Shift', 'Copy / move without asking'],
+          ].map(([k, v]) => (
+            <div key={k} className="flex gap-2">
+              <span className="font-mono text-gray-200 whitespace-nowrap">{k}</span>
+              <span>{v}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-950/50 border border-rose-900 text-sm text-rose-300">
@@ -338,13 +472,26 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
         </div>
       )}
 
+      {clip && (
+        <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-cyan-950/40 border border-cyan-900 text-sm text-cyan-200">
+          {clip.mode === 'move' ? <Scissors className="w-4 h-4 flex-shrink-0" /> : <ClipboardCopy className="w-4 h-4 flex-shrink-0" />}
+          <span className="flex-1 min-w-0 break-words">
+            {clip.mode === 'move' ? 'Cut' : 'Copied'} {itemsLabel(clip.paths)} from <b>{clip.nodeName}</b>. Open any folder on any machine and
+            press Paste (Ctrl+V).
+          </span>
+          <button onClick={() => setClip(null)} className="text-cyan-400 hover:text-white" aria-label="Clear clipboard" title="Clear">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* On phones one pane shows at a time. */}
       <div className="lg:hidden flex rounded-lg border border-dark-600 overflow-hidden text-xs">
         {[0, 1].map((i) => (
           <button
             key={i}
-            onClick={() => setMobilePane(i)}
-            className={`flex-1 px-3 py-2 truncate ${mobilePane === i ? 'bg-cyan-500/10 text-cyan-300' : 'bg-dark-900 text-gray-400'}`}
+            onClick={() => setActivePane(i)}
+            className={`flex-1 px-3 py-2 truncate ${activePane === i ? 'bg-cyan-500/10 text-cyan-300' : 'bg-dark-900 text-gray-400'}`}
           >
             {i === 0 ? 'Left' : 'Right'}: {nodes.find((n) => n.id === locs[i].nodeId)?.name ?? '?'}
           </button>
@@ -353,18 +500,21 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {[0, 1].map((i) => (
-          <div key={i} className={mobilePane === i ? '' : 'hidden lg:block'}>
+          <div key={i} className={activePane === i ? '' : 'hidden lg:block'}>
             <Pane
               index={i}
               nodes={nodes}
               loc={locs[i]}
               setLoc={(l) => setLoc(i, l)}
               other={locs[1 - i]}
+              active={activePane === i}
+              onActivate={() => setActivePane(i)}
               refreshKey={refresh[i]}
               showHidden={showHidden}
-              onTransfer={(sources, mode) => startTransfer(i, sources, mode)}
-              onReceive={(sources, mode) => startTransfer(1 - i, sources, mode)}
-              onUpload={(picked) => startUploads(i, picked)}
+              clip={clip}
+              setClip={setClip}
+              onTransfer={startTransfer}
+              onUpload={(picked, dir) => startUploads(i, picked, dir)}
               onChanged={refreshNode}
               onError={setError}
             />
@@ -373,7 +523,7 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
       </div>
 
       {(transfers.length > 0 || uploads.length > 0) && (
-        <div className={card}>
+        <div className={card} ref={transfersRef}>
           <div className="flex items-center justify-between px-4 py-3 border-b border-dark-700">
             <span className={cardTitle}>Transfers</span>
             {finished > 0 && (
@@ -392,9 +542,9 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
           <div className="divide-y divide-dark-700">
             {uploads.map((u) => (
               <TransferRow
-                key={u.id}
+                key={`u${u.id}`}
                 title={`Upload ${u.label}`}
-                route={`to ${u.nodeName}: ${u.destination}`}
+                route={`to ${u.nodeName}: ${displayPath(u.destination, false)}`}
                 status={u.status === 'running' ? 'running' : u.status === 'done' ? (u.errors.length ? 'done_with_errors' : 'done') : u.status}
                 done={u.done + u.skipped + u.errors.length}
                 total={u.files}
@@ -409,7 +559,7 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
               <TransferRow
                 key={t.id}
                 title={`${t.mode === 'move' ? 'Move' : 'Copy'} ${t.label}`}
-                route={`${t.src_node_name} → ${t.dst_node_name}: ${t.destination}`}
+                route={`${t.src_node_name} → ${t.dst_node_name}: ${displayPath(t.destination, false)}`}
                 status={t.status}
                 done={t.files_done}
                 total={t.files_total}
@@ -418,7 +568,17 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
                 bytesTotal={t.bytes_total}
                 current={t.current}
                 errors={t.errors}
+                elapsed={t.finished_at ? (Date.parse(t.finished_at) - Date.parse(t.started_at)) / 1000 : undefined}
                 onCancel={['scanning', 'running'].includes(t.status) ? () => api.cancelFileTransfer(t.id).then(loadTransfers) : undefined}
+                onRetry={
+                  ['failed', 'cancelled', 'done_with_errors'].includes(t.status)
+                    ? () =>
+                        api
+                          .retryFileTransfer(t.id)
+                          .then(track)
+                          .catch((e) => setError((e as Error).message))
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -428,11 +588,27 @@ export const Files: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
   );
 };
 
+/** The left pane starts on the first SSH machine, the right one on the second. */
+function defaultNode(nodes: Node[], pane: number): string {
+  const ssh = nodes.filter((n) => n.connection_type === 'ssh');
+  return (ssh[pane] ?? ssh[0] ?? nodes[0])?.id ?? '';
+}
+
+/** "photo.jpg" -> "photo (copy).jpg", "photo (copy 2).jpg"... (folders in the path stay as they are). */
+function copyName(rel: string, n: number): string {
+  const slash = rel.lastIndexOf('/');
+  const dir = rel.slice(0, slash + 1);
+  const name = rel.slice(slash + 1);
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  return `${dir}${stem} (copy${n === 1 ? '' : ` ${n}`})${ext}`;
+}
+
 const STATUS_TEXT: Record<FileTransfer['status'], string> = {
   scanning: 'Counting files…',
   running: 'Copying',
   done: 'Done',
-  done_with_errors: 'Done with errors',
+  done_with_errors: 'Done with problems',
   failed: 'Failed',
   cancelled: 'Cancelled',
 };
@@ -456,17 +632,50 @@ const TransferRow: React.FC<{
   bytesTotal: number;
   current?: string | null;
   errors: string[];
+  elapsed?: number;
   onCancel?: () => void;
-}> = ({ title, route, status, done, total, skipped, bytesDone, bytesTotal, current, errors, onCancel }) => {
+  onRetry?: () => void;
+}> = ({ title, route, status, done, total, skipped, bytesDone, bytesTotal, current, errors, elapsed, onCancel, onRetry }) => {
   const [open, setOpen] = useState(false);
+  const [rate, setRate] = useState<number | null>(null);
+  const sample = useRef<{ bytes: number; at: number } | null>(null);
+  const running = status === 'running';
+
+  // Speed from how fast bytes_done moves, smoothed so the ETA doesn't jump around.
+  useEffect(() => {
+    if (!running) {
+      sample.current = null;
+      setRate(null);
+      return;
+    }
+    const now = performance.now();
+    const prev = sample.current;
+    if (!prev) {
+      sample.current = { bytes: bytesDone, at: now };
+    } else if (now - prev.at >= 500) {
+      const r = Math.max(0, (bytesDone - prev.bytes) / ((now - prev.at) / 1000));
+      setRate((old) => (old === null ? r : old * 0.6 + r * 0.4));
+      sample.current = { bytes: bytesDone, at: now };
+    }
+  }, [bytesDone, running]);
+
   const pct = bytesTotal ? Math.min(100, (bytesDone / bytesTotal) * 100) : status === 'done' ? 100 : 0;
+  const eta = rate && rate > 0 && bytesTotal > bytesDone ? (bytesTotal - bytesDone) / rate : null;
   return (
     <div className="px-4 py-3 space-y-1.5">
       <div className="flex items-center gap-2 min-w-0">
         <span className="text-sm text-gray-200 truncate flex-1" title={title}>
           {title}
         </span>
-        <span className={`text-xs whitespace-nowrap ${STATUS_COLOR[status]}`}>{STATUS_TEXT[status]}</span>
+        <span className={`text-xs whitespace-nowrap ${STATUS_COLOR[status]}`}>
+          {STATUS_TEXT[status]}
+          {running && bytesTotal > 0 && ` ${Math.floor(pct)}%`}
+        </span>
+        {onRetry && (
+          <button className={iconBtn} onClick={onRetry} title="Run again (files already there are skipped)" aria-label="Retry">
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        )}
         {onCancel && (
           <button className={iconBtn} onClick={onCancel} title="Cancel" aria-label="Cancel">
             <Square className="w-3.5 h-3.5" />
@@ -489,6 +698,14 @@ const TransferRow: React.FC<{
         <span>
           {bytes(bytesDone)} of {bytes(bytesTotal)}
         </span>
+        {rate !== null && <span>{bytes(rate)}/s</span>}
+        {eta !== null && <span>{duration(eta)} left</span>}
+        {!running && elapsed !== undefined && elapsed >= 1 && (
+          <span>
+            took {duration(elapsed)}
+            {bytesDone > 0 && ` (${bytes(bytesDone / elapsed)}/s)`}
+          </span>
+        )}
         {skipped > 0 && <span>{skipped} skipped</span>}
         {current && <span className="truncate max-w-full">{current}</span>}
         {errors.length > 0 && (
@@ -516,21 +733,31 @@ const TransferRow: React.FC<{
 
 type SortKey = 'name' | 'size' | 'modified';
 
+interface DropMenu {
+  x: number;
+  y: number;
+  data: DragData;
+  dir: string;
+}
+
 const Pane: React.FC<{
   index: number;
   nodes: Node[];
   loc: Loc;
   setLoc: (loc: Loc) => void;
   other: Loc;
+  active: boolean;
+  onActivate: () => void;
   refreshKey: number;
   showHidden: boolean;
-  onTransfer: (sources: string[], mode: 'copy' | 'move') => void;
-  /** Items dragged here from the other pane. */
-  onReceive: (sources: string[], mode: 'copy' | 'move') => void;
-  onUpload: (picked: PickedFile[]) => void;
+  clip: Clip | null;
+  setClip: (clip: Clip | null) => void;
+  onTransfer: (src: Source, sources: string[], dst: Loc, mode: 'copy' | 'move') => void;
+  /** Files from the computer, into `dir` (default: the open folder). */
+  onUpload: (picked: PickedFile[], dir?: string) => void;
   onChanged: (nodeId: string) => void;
   onError: (msg: string) => void;
-}> = ({ index, nodes, loc, setLoc, other, refreshKey, showHidden, onTransfer, onReceive, onUpload, onChanged, onError }) => {
+}> = ({ index, nodes, loc, setLoc, other, active, onActivate, refreshKey, showHidden, clip, setClip, onTransfer, onUpload, onChanged, onError }) => {
   const node = nodes.find((n) => n.id === loc.nodeId);
   const otherNode = nodes.find((n) => n.id === other.nodeId);
   const [info, setInfo] = useState<FileNodeInfo | null>(null);
@@ -544,6 +771,10 @@ const Pane: React.FC<{
   const [preview, setPreview] = useState<FileEntry | null>(null);
   const [rootDialog, setRootDialog] = useState(false);
   const [dropping, setDropping] = useState(false);
+  const [dropRow, setDropRow] = useState<string | null>(null);
+  const [dropMenu, setDropMenu] = useState<DropMenu | null>(null);
+  const anchor = useRef<string | null>(null);
+  const listedPath = useRef<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const windows = listing?.windows ?? info?.windows ?? false;
@@ -571,8 +802,12 @@ const Pane: React.FC<{
     setPaneError(null);
     try {
       const l = await api.listFiles(loc.nodeId, loc.path, loc.asRoot);
+      // A refresh of the same folder keeps the selection (minus anything that went away).
+      const samePlace = listedPath.current === `${loc.nodeId}:${l.path}`;
+      listedPath.current = `${loc.nodeId}:${l.path}`;
       setListing(l);
-      setSelected(new Set());
+      setSelected((prev) => (samePlace ? new Set(l.entries.filter((e) => prev.has(e.path)).map((e) => e.path)) : new Set()));
+      if (!samePlace) anchor.current = null;
       if (l.path !== loc.path) setLoc({ ...loc, path: l.path });
     } catch (e) {
       setPaneError((e as Error).message);
@@ -594,7 +829,7 @@ const Pane: React.FC<{
 
   const entries = useMemo(() => {
     const list = (listing?.entries ?? []).filter(
-      (e) => (showHidden || !e.name.startsWith('.')) && (!filter || e.name.toLowerCase().includes(filter.toLowerCase()))
+      (e) => (showHidden || !e.hidden) && (!filter || e.name.toLowerCase().includes(filter.toLowerCase()))
     );
     const dir = sort.desc ? -1 : 1;
     return [...list].sort((a, b) => {
@@ -610,6 +845,8 @@ const Pane: React.FC<{
   const sel = selectedEntries.map((e) => e.path);
   const atDriveList = windows && listing?.path === '/';
   const sameSpot = other.nodeId === loc.nodeId && other.path === listing?.path;
+  const here: Loc | null = listing && !atDriveList ? { ...loc, path: listing.path } : null;
+  const source: Source = { nodeId: loc.nodeId, asRoot: loc.asRoot };
 
   const toggle = (path: string) =>
     setSelected((prev) => {
@@ -618,6 +855,22 @@ const Pane: React.FC<{
       else next.add(path);
       return next;
     });
+
+  /** Explorer-style: click selects one, Ctrl/Cmd+click adds, Shift+click selects a range. */
+  const clickRow = (e: FileEntry, ev: React.MouseEvent) => {
+    if (ev.shiftKey && anchor.current) {
+      const a = entries.findIndex((x) => x.path === anchor.current);
+      const b = entries.findIndex((x) => x.path === e.path);
+      if (a >= 0 && b >= 0) {
+        const range = entries.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.path);
+        setSelected((prev) => new Set([...(ev.ctrlKey || ev.metaKey ? prev : []), ...range]));
+        return;
+      }
+    }
+    anchor.current = e.path;
+    if (ev.ctrlKey || ev.metaKey) toggle(e.path);
+    else setSelected(new Set([e.path]));
+  };
 
   const open = (e: FileEntry) => {
     if (isDir(e)) go(e.path);
@@ -641,7 +894,7 @@ const Pane: React.FC<{
 
   const renameSelected = () => {
     const e = selectedEntries[0];
-    if (!e || !listing) return;
+    if (!e || !listing || sel.length !== 1) return;
     const name = prompt('Rename to', e.name);
     if (!name || name === e.name) return;
     run(() => api.renameFile(loc.nodeId, e.path, joinPath(listing.path, name.trim()), loc.asRoot));
@@ -649,10 +902,26 @@ const Pane: React.FC<{
 
   const deleteSelected = () => {
     if (!sel.length) return;
-    const what = sel.length === 1 ? `"${selectedEntries[0].name}"` : `${sel.length} items`;
     const folders = selectedEntries.some((e) => e.kind === 'dir');
-    if (!confirm(`Delete ${what} on ${node?.name}${folders ? ', including everything inside' : ''}? This can't be undone.`)) return;
+    if (!confirm(`Delete ${itemsLabel(sel)} on ${node?.name}${folders ? ', including everything inside' : ''}? This can't be undone.`)) return;
     run(() => api.deleteFiles(loc.nodeId, sel, loc.asRoot));
+  };
+
+  const toOther = (mode: 'copy' | 'move') => {
+    if (!sel.length) return;
+    if (mode === 'move' && !confirm(`Move ${itemsLabel(sel)} from ${node?.name} to ${otherNode?.name}: ${other.path}?`)) return;
+    onTransfer(source, sel, other, mode);
+  };
+
+  const toClipboard = (mode: 'copy' | 'move') => {
+    if (!sel.length || !node) return;
+    setClip({ ...source, nodeName: node.name, paths: sel, mode });
+  };
+
+  const paste = (dir?: string) => {
+    if (!clip || !here) return;
+    onTransfer(clip, clip.paths, { ...here, path: dir ?? here.path }, clip.mode);
+    if (clip.mode === 'move') setClip(null);
   };
 
   const download = (entries: FileEntry[]) => {
@@ -669,25 +938,75 @@ const Pane: React.FC<{
     });
   };
 
-  const onDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
+  /** A drop on the pane (into the open folder) or on a folder row (into that folder). */
+  const handleDrop = async (ev: React.DragEvent, dir: string) => {
+    ev.preventDefault();
+    ev.stopPropagation();
     setDropping(false);
-    if (!listing || atDriveList) return;
-    const internal = e.dataTransfer.getData(DRAG_TYPE);
+    setDropRow(null);
+    if (!here) return;
+    const internal = ev.dataTransfer.getData(DRAG_TYPE);
     if (internal) {
-      const data = JSON.parse(internal) as { pane: number; paths: string[] };
-      if (data.pane !== index) onReceive(data.paths, e.shiftKey ? 'move' : 'copy');
+      const data = JSON.parse(internal) as DragData;
+      const sameNode = data.nodeId === loc.nodeId && data.asRoot === loc.asRoot;
+      // Dropping back where the items already are does nothing.
+      if (sameNode && (data.paths.includes(dir) || data.paths.every((p) => p.slice(0, p.lastIndexOf('/')) === dir.replace(/\/$/, '')))) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) onTransfer(data, data.paths, { ...here, path: dir }, 'copy');
+      else if (ev.shiftKey) onTransfer(data, data.paths, { ...here, path: dir }, 'move');
+      else setDropMenu({ x: ev.clientX, y: ev.clientY, data, dir });
       return;
     }
-    const items = Array.from(e.dataTransfer.items || []);
-    const picked: PickedFile[] = [];
-    const roots = items.map((it) => it.webkitGetAsEntry?.()).filter((x): x is FileSystemEntry => !!x);
-    if (roots.length) {
-      for (const r of roots) await entryFiles(r, '', picked);
-    } else {
-      Array.from(e.dataTransfer.files).forEach((file) => picked.push({ file, rel: file.name }));
+    onUpload(await droppedFiles(ev.dataTransfer), dir);
+  };
+
+  const onKeyDown = (ev: React.KeyboardEvent) => {
+    if (typingIn(ev.target) || preview || rootDialog) return;
+    const mod = ev.ctrlKey || ev.metaKey;
+    const key = ev.key;
+    const handled = () => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    if (mod && key.toLowerCase() === 'a') {
+      handled();
+      if (!atDriveList) setSelected(new Set(entries.map((e) => e.path)));
+    } else if (mod && key.toLowerCase() === 'c' && !window.getSelection()?.toString()) {
+      handled();
+      toClipboard('copy');
+    } else if (mod && key.toLowerCase() === 'x') {
+      handled();
+      toClipboard('move');
+    } else if (mod && key.toLowerCase() === 'v') {
+      handled();
+      paste();
+    } else if (key === 'F5') {
+      handled();
+      toOther('copy');
+    } else if (key === 'F6') {
+      handled();
+      toOther('move');
+    } else if (key === 'F2') {
+      handled();
+      renameSelected();
+    } else if (key === 'Delete') {
+      handled();
+      deleteSelected();
+    } else if (key === 'Backspace') {
+      handled();
+      if (listing?.parent) go(listing.parent);
+    } else if (key === 'Enter' && selectedEntries.length === 1) {
+      handled();
+      open(selectedEntries[0]);
+    } else if (key === 'Escape') {
+      setSelected(new Set());
+    } else if ((key === 'ArrowDown' || key === 'ArrowUp') && entries.length) {
+      handled();
+      const at = entries.findIndex((e) => e.path === anchor.current);
+      const next = entries[Math.max(0, Math.min(entries.length - 1, at < 0 ? 0 : at + (key === 'ArrowDown' ? 1 : -1)))];
+      anchor.current = next.path;
+      setSelected(new Set([next.path]));
+      document.getElementById(rowId(index, next.path))?.scrollIntoView({ block: 'nearest' });
     }
-    onUpload(picked);
   };
 
   const rootAccess = info?.root_access;
@@ -700,20 +1019,28 @@ const Pane: React.FC<{
       {sort.key === key ? (sort.desc ? ' ↓' : ' ↑') : ''}
     </button>
   );
+  const visibleAllSelected = entries.length > 0 && entries.every((e) => selected.has(e.path));
 
   return (
     <div
-      className={`${card} flex flex-col ${dropping ? 'ring-2 ring-cyan-500' : ''}`}
+      tabIndex={0}
+      onMouseDown={onActivate}
+      onFocus={onActivate}
+      onKeyDown={onKeyDown}
+      className={`${card} flex flex-col outline-none ${dropping ? 'ring-2 ring-cyan-500' : active ? 'lg:border-cyan-500/40' : ''}`}
       onDragOver={(e) => {
-        if (atDriveList) return;
+        if (!here) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = e.dataTransfer.types.includes(DRAG_TYPE) && e.shiftKey ? 'move' : 'copy';
+        e.dataTransfer.dropEffect = e.shiftKey ? 'move' : 'copy';
         setDropping(true);
       }}
       onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setDropping(false);
+        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+          setDropping(false);
+          setDropRow(null);
+        }
       }}
-      onDrop={onDrop}
+      onDrop={(e) => listing && handleDrop(e, listing.path)}
     >
       {/* Machine, start points, root */}
       <div className="flex flex-wrap items-center gap-2 p-3 border-b border-dark-700">
@@ -729,6 +1056,7 @@ const Pane: React.FC<{
           {nodes.map((n) => (
             <option key={n.id} value={n.id}>
               {n.name}
+              {n.os_type === 'windows' ? ' (Windows)' : ''}
             </option>
           ))}
         </select>
@@ -771,7 +1099,7 @@ const Pane: React.FC<{
 
       {/* Path */}
       <div className="flex items-center gap-1 px-3 py-2 border-b border-dark-700 min-w-0">
-        <button className={iconBtn} disabled={!listing?.parent} onClick={() => listing?.parent && go(listing.parent)} title="Up">
+        <button className={iconBtn} disabled={!listing?.parent} onClick={() => listing?.parent && go(listing.parent)} title="Up (Backspace)">
           <ArrowUp className="w-4 h-4" />
         </button>
         <button className={iconBtn} onClick={load} title="Refresh">
@@ -794,6 +1122,7 @@ const Pane: React.FC<{
               onKeyDown={(e) => e.key === 'Escape' && setEditingPath(null)}
               className={`${inputCls} w-full font-mono`}
               aria-label="Path"
+              placeholder={windows ? 'C:\\Users\\me or ~' : '/srv/data or ~/Downloads'}
             />
           </form>
         ) : (
@@ -827,43 +1156,57 @@ const Pane: React.FC<{
 
       {/* Actions */}
       <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-dark-700">
-        <button className={btnNeutral} onClick={newFolder} disabled={!listing || atDriveList}>
+        <button className={btnNeutral} onClick={newFolder} disabled={!here} title="New folder">
           <FolderPlus className="w-3.5 h-3.5" /> Folder
         </button>
-        <button className={btnNeutral} onClick={() => fileInput.current?.click()} disabled={!listing || atDriveList}>
+        <button className={btnNeutral} onClick={() => fileInput.current?.click()} disabled={!here} title="Upload files from this computer">
           <Upload className="w-3.5 h-3.5" /> Upload
         </button>
-        <button className={btnNeutral} onClick={() => folderInput.current?.click()} disabled={!listing || atDriveList} title="Upload a folder">
+        <button className={btnNeutral} onClick={() => folderInput.current?.click()} disabled={!here} title="Upload a folder from this computer">
           <FolderUp className="w-3.5 h-3.5" />
         </button>
         <span className="w-px h-5 bg-dark-600 mx-0.5" />
-        <button className={btnNeutral} onClick={() => download(selectedEntries)} disabled={!sel.length || atDriveList} title="Folders download as .zip">
+        <button className={btnNeutral} onClick={() => download(selectedEntries)} disabled={!sel.length || atDriveList} title="Download (folders as .zip)">
           <Download className="w-3.5 h-3.5" />
         </button>
-        <button className={btnNeutral} onClick={renameSelected} disabled={sel.length !== 1 || atDriveList} title="Rename">
+        <button className={btnNeutral} onClick={renameSelected} disabled={sel.length !== 1 || atDriveList} title="Rename (F2)">
           <Pencil className="w-3.5 h-3.5" />
         </button>
-        <button className={btnDanger} onClick={deleteSelected} disabled={!sel.length || atDriveList} title="Delete">
+        <button className={btnDanger} onClick={deleteSelected} disabled={!sel.length || atDriveList} title="Delete (Del)">
           <Trash2 className="w-3.5 h-3.5" />
         </button>
         <span className="w-px h-5 bg-dark-600 mx-0.5" />
         <button
           className={btnPrimary}
-          onClick={() => onTransfer(sel, 'copy')}
+          onClick={() => toOther('copy')}
           disabled={!sel.length || atDriveList}
-          title={`Copy to ${otherNode?.name}: ${other.path}`}
+          title={`Copy to ${otherNode?.name}: ${other.path} (F5)`}
         >
-          <Copy className="w-3.5 h-3.5" /> Copy<span className="hidden lg:inline">{index === 0 ? ' →' : ' ←'}</span>
+          <Copy className="w-3.5 h-3.5" /> Copy<span className="hidden lg:inline">{index === 0 ? '→' : '←'}</span>
+          <span className="lg:hidden">to {otherNode?.name}</span>
         </button>
         <button
           className={btnPrimary}
-          onClick={() => {
-            if (confirm(`Move ${sel.length} item(s) from ${node?.name} to ${otherNode?.name}: ${other.path}?`)) onTransfer(sel, 'move');
-          }}
+          onClick={() => toOther('move')}
           disabled={!sel.length || atDriveList || sameSpot}
-          title={`Move to ${otherNode?.name}: ${other.path}`}
+          title={`Move to ${otherNode?.name}: ${other.path} (F6)`}
         >
-          <MoveRight className={`w-3.5 h-3.5 ${index === 1 ? 'rotate-180' : ''}`} /> Move
+          <MoveRight className={`w-3.5 h-3.5 ${index === 1 ? 'lg:rotate-180' : ''}`} /> Move
+        </button>
+        <span className="w-px h-5 bg-dark-600 mx-0.5" />
+        <button className={btnNeutral} onClick={() => toClipboard('copy')} disabled={!sel.length || atDriveList} title="Copy to the clipboard, to paste on any machine (Ctrl+C)">
+          <ClipboardCopy className="w-3.5 h-3.5" />
+        </button>
+        <button className={btnNeutral} onClick={() => toClipboard('move')} disabled={!sel.length || atDriveList} title="Cut, to move with Paste (Ctrl+X)">
+          <Scissors className="w-3.5 h-3.5" />
+        </button>
+        <button
+          className={clip ? btnPrimary : btnNeutral}
+          onClick={() => paste()}
+          disabled={!clip || !here}
+          title={clip ? `Paste ${itemsLabel(clip.paths)} from ${clip.nodeName} here (Ctrl+V)` : 'Copy or cut something first'}
+        >
+          <ClipboardPaste className="w-3.5 h-3.5" /> Paste
         </button>
         <input
           value={filter}
@@ -911,13 +1254,15 @@ const Pane: React.FC<{
             <thead className="sticky top-0 bg-dark-800 text-gray-500 z-10">
               <tr className="border-b border-dark-700">
                 <th className="w-8 pl-3 py-2">
-                  <input
-                    type="checkbox"
-                    aria-label="Select all"
-                    checked={entries.length > 0 && selected.size === entries.length}
-                    onChange={(e) => setSelected(e.target.checked ? new Set(entries.map((x) => x.path)) : new Set())}
-                    className="accent-cyan-500"
-                  />
+                  {!atDriveList && (
+                    <input
+                      type="checkbox"
+                      aria-label="Select all"
+                      checked={visibleAllSelected}
+                      onChange={(e) => setSelected(e.target.checked ? new Set(entries.map((x) => x.path)) : new Set())}
+                      className="accent-cyan-500"
+                    />
+                  )}
                 </th>
                 <th className="text-left font-medium py-2">{sortHeader('name', 'Name')}</th>
                 <th className="text-right font-medium py-2 px-2 w-20">{sortHeader('size', 'Size', 'w-full text-right')}</th>
@@ -928,38 +1273,75 @@ const Pane: React.FC<{
             <tbody>
               {entries.map((e) => {
                 const dir = isDir(e);
-                const Icon = atDriveList ? HardDrive : e.kind === 'link' ? Link2 : dir ? Folder : /\.(txt|md|log|conf|cfg|ini|ya?ml|json|toml|sh|py|env)$/i.test(e.name) ? FileText : FileIcon;
+                const Icon = atDriveList ? HardDrive : e.kind === 'link' ? Link2 : dir ? Folder : /\.(txt|md|log|conf|cfg|ini|ya?ml|json|toml|sh|ps1|py|env)$/i.test(e.name) ? FileText : FileIcon;
                 const isSel = selected.has(e.path);
+                const isDropRow = dropRow === e.path;
                 return (
                   <tr
                     key={e.path}
+                    id={rowId(index, e.path)}
                     draggable={!atDriveList}
                     onDragStart={(ev) => {
                       const paths = isSel ? sel : [e.path];
-                      ev.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ pane: index, paths }));
+                      if (!isSel) setSelected(new Set([e.path]));
+                      const data: DragData = { ...source, pane: index, paths };
+                      ev.dataTransfer.setData(DRAG_TYPE, JSON.stringify(data));
                       ev.dataTransfer.effectAllowed = 'copyMove';
                     }}
-                    onClick={() => !atDriveList && toggle(e.path)}
-                    onDoubleClick={() => open(e)}
-                    className={`border-b border-dark-700/50 cursor-default select-none ${isSel ? 'bg-cyan-500/10' : 'hover:bg-dark-700/40'}`}
+                    onDragOver={(ev) => {
+                      if (!dir || atDriveList) return;
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      ev.dataTransfer.dropEffect = ev.shiftKey ? 'move' : 'copy';
+                      setDropping(false);
+                      setDropRow(e.path);
+                    }}
+                    onDragLeave={(ev) => {
+                      if (!ev.currentTarget.contains(ev.relatedTarget as globalThis.Node | null)) setDropRow((r) => (r === e.path ? null : r));
+                    }}
+                    onDrop={(ev) => dir && !atDriveList && handleDrop(ev, e.path)}
+                    onClick={(ev) => (atDriveList ? open(e) : clickRow(e, ev))}
+                    onDoubleClick={() => !atDriveList && open(e)}
+                    className={`border-b border-dark-700/50 cursor-default select-none ${
+                      isDropRow ? 'bg-cyan-500/20 outline outline-1 outline-cyan-500' : isSel ? 'bg-cyan-500/10' : 'hover:bg-dark-700/40'
+                    } ${e.hidden ? 'opacity-60' : ''}`}
                   >
                     <td className="pl-3 py-1.5" onClick={(ev) => ev.stopPropagation()}>
                       {!atDriveList && (
-                        <input type="checkbox" checked={isSel} onChange={() => toggle(e.path)} className="accent-cyan-500" aria-label={`Select ${e.name}`} />
+                        <input
+                          type="checkbox"
+                          checked={isSel}
+                          onChange={() => {
+                            anchor.current = e.path;
+                            toggle(e.path);
+                          }}
+                          className="accent-cyan-500"
+                          aria-label={`Select ${e.name}`}
+                        />
                       )}
                     </td>
                     <td className="py-1.5 max-w-0 w-full">
-                      <button
-                        className="flex items-center gap-2 min-w-0 max-w-full text-left hover:text-cyan-300"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          open(e);
-                        }}
+                      <span
+                        className="flex items-center gap-2 min-w-0 max-w-full"
                         title={e.kind === 'link' ? `${e.name} (link${e.target_kind === 'broken' ? ', broken' : ''})` : e.name}
                       >
                         <Icon className={`w-4 h-4 flex-shrink-0 ${dir ? 'text-cyan-400' : e.target_kind === 'broken' ? 'text-rose-400' : 'text-gray-500'}`} />
-                        <span className={`truncate ${dir ? 'text-gray-100' : 'text-gray-300'}`}>{e.name}</span>
-                      </button>
+                        {dir ? (
+                          // Folders open with one click on their name, like links; the rest of the row selects.
+                          <button
+                            className={`truncate text-left hover:text-cyan-300 hover:underline ${dir ? 'text-gray-100' : 'text-gray-300'}`}
+                            onClick={(ev) => {
+                              if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+                              ev.stopPropagation();
+                              open(e);
+                            }}
+                          >
+                            {e.name}
+                          </button>
+                        ) : (
+                          <span className="truncate text-gray-300">{e.name}</span>
+                        )}
+                      </span>
                     </td>
                     <td className="py-1.5 px-2 text-right text-gray-500 whitespace-nowrap">{dir || e.size === null ? '' : bytes(e.size)}</td>
                     <td className="py-1.5 px-2 text-gray-500 whitespace-nowrap hidden sm:table-cell">{modified(e.modified)}</td>
@@ -970,7 +1352,11 @@ const Pane: React.FC<{
               {!entries.length && (
                 <tr>
                   <td colSpan={5} className="py-10 text-center text-gray-500">
-                    {filter ? 'Nothing matches the filter.' : 'This folder is empty.'}
+                    {filter
+                      ? 'Nothing matches the filter.'
+                      : listing.entries.length
+                        ? 'Only hidden files here. Use "Show hidden" to see them.'
+                        : 'This folder is empty. Drop files here to copy them in.'}
                   </td>
                 </tr>
               )}
@@ -983,10 +1369,28 @@ const Pane: React.FC<{
           {entries.length} item{entries.length === 1 ? '' : 's'}
           {sel.length > 0 && `, ${sel.length} selected (${bytes(selectedEntries.reduce((s, e) => s + (isDir(e) ? 0 : e.size ?? 0), 0))})`}
         </span>
+        {sel.length === 1 && !isDir(selectedEntries[0]) && (
+          <button className="text-cyan-400 hover:underline" onClick={() => open(selectedEntries[0])}>
+            Open
+          </button>
+        )}
         {loc.asRoot && <span className="ml-auto text-amber-300">as root</span>}
         {!loc.asRoot && node && node.connection_type === 'ssh' && <span className="ml-auto">as {node.ssh_user}</span>}
       </div>
 
+      {dropMenu && (
+        <DropMenuPopover
+          menu={dropMenu}
+          nodes={nodes}
+          target={node?.name ?? '?'}
+          targetWindows={windows}
+          onPick={(mode) => {
+            if (here) onTransfer(dropMenu.data, dropMenu.data.paths, { ...here, path: dropMenu.dir }, mode);
+            setDropMenu(null);
+          }}
+          onClose={() => setDropMenu(null)}
+        />
+      )}
       {preview && (
         <PreviewDialog
           nodeId={loc.nodeId}
@@ -1009,6 +1413,51 @@ const Pane: React.FC<{
           }}
         />
       )}
+    </div>
+  );
+};
+
+function rowId(pane: number, path: string): string {
+  return `files-${pane}-${path}`;
+}
+
+/** After dragging items between folders: copy or move? (Ctrl or Shift while dropping skips this.) */
+const DropMenuPopover: React.FC<{
+  menu: DropMenu;
+  nodes: Node[];
+  target: string;
+  targetWindows: boolean;
+  onPick: (mode: 'copy' | 'move') => void;
+  onClose: () => void;
+}> = ({ menu, nodes, target, targetWindows, onPick, onClose }) => {
+  const from = nodes.find((n) => n.id === menu.data.nodeId)?.name ?? '?';
+  const left = Math.min(menu.x, window.innerWidth - 272);
+  const top = Math.min(menu.y, window.innerHeight - 160);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50" onMouseDown={onClose}>
+      <div
+        className="absolute w-64 rounded-xl bg-dark-800 border border-dark-600 shadow-2xl p-1.5 text-sm"
+        style={{ left: Math.max(8, left), top: Math.max(8, top) }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="px-2.5 py-1.5 text-[11px] text-gray-500 break-words">
+          {itemsLabel(menu.data.paths)} from {from} to {target}: {displayPath(menu.dir, targetWindows)}
+        </div>
+        <button autoFocus className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-gray-200 hover:bg-dark-700" onClick={() => onPick('copy')}>
+          <Copy className="w-4 h-4 text-cyan-400" /> Copy here
+        </button>
+        <button className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-gray-200 hover:bg-dark-700" onClick={() => onPick('move')}>
+          <MoveRight className="w-4 h-4 text-cyan-400" /> Move here
+        </button>
+        <button className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-gray-400 hover:bg-dark-700" onClick={onClose}>
+          <X className="w-4 h-4" /> Cancel
+        </button>
+      </div>
     </div>
   );
 };
@@ -1054,6 +1503,8 @@ const PreviewDialog: React.FC<{
   const [err, setErr] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Text areas turn \r\n into \n; put Windows line endings back when the file had them.
+  const crlf = !!data && data.text.includes('\r\n');
 
   useEffect(() => {
     api
@@ -1067,8 +1518,9 @@ const PreviewDialog: React.FC<{
     setSaving(true);
     setErr(null);
     try {
-      await api.saveTextFile(nodeId, entry.path, draft, asRoot);
-      setData((d) => (d ? { ...d, text: draft, size: new Blob([draft]).size } : d));
+      const text = crlf ? draft.replace(/\r?\n/g, '\r\n') : draft;
+      await api.saveTextFile(nodeId, entry.path, text, asRoot);
+      setData((d) => (d ? { ...d, text, size: new Blob([text]).size } : d));
       setDraft(null);
       onSaved();
     } catch (e) {
@@ -1091,7 +1543,7 @@ const PreviewDialog: React.FC<{
             <Download className="w-3.5 h-3.5" /> Download
           </button>
           {editable && draft === null && (
-            <button className={btnPrimary} onClick={() => setDraft(data.text)}>
+            <button className={btnPrimary} onClick={() => setDraft(data.text.replace(/\r\n/g, '\n'))}>
               <Pencil className="w-3.5 h-3.5" /> Edit
             </button>
           )}

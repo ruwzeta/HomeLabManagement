@@ -303,3 +303,181 @@ def test_windows_nodes_are_left_out_of_metrics_and_updates(client, monkeypatch):
     assert lin["id"] in sampled and win["id"] not in sampled
     rows = {r["node_id"]: r for r in client.get("/api/updates").json()}
     assert rows[win["id"]]["eligible"] is False
+
+
+# ---------------------------------------------------------------------------
+# Consistency between Linux and Windows nodes, and easier copying
+# ---------------------------------------------------------------------------
+
+def test_windows_paths_compare_case_insensitively():
+    assert files.same_path("/C:/Users/Me/", "/C:/users/me")
+    assert not files.same_path("/srv/Data", "/srv/data")
+    assert files.is_inside("/C:/USERS/me/x", "/C:/Users/me")
+    assert not files.is_inside("/srv/Data/x", "/srv/data")
+
+
+def test_hidden_names_and_windows_name_rules():
+    assert files.is_hidden(".bashrc", windows=False)
+    assert not files.is_hidden("desktop.ini", windows=False)
+    assert files.is_hidden("desktop.ini", windows=True)
+    assert files.is_hidden("NTUSER.DAT{abc}.TM.blf", windows=True)
+    assert files.is_hidden("$Recycle.Bin", windows=True)
+    assert not files.is_hidden("Documents", windows=True)
+    assert files.windows_name_problem("report.pdf") is None
+    for bad in ("a:b.txt", "what?.txt", "back\\slash", "trailing.", "trailing ", "CON", "nul.txt", "com1"):
+        assert files.windows_name_problem(bad), bad
+
+
+def test_listing_marks_hidden_entries(client, local_files, tmp_path):
+    node = add_node(client)
+    folder = tmp_path / "h"
+    folder.mkdir()
+    (folder / ".secret").write_text("x")
+    (folder / "visible").write_text("x")
+    entries = client.get(f"/api/files/nodes/{node['id']}/list", params={"path": str(folder)}).json()["entries"]
+    assert {e["name"]: e["hidden"] for e in entries} == {".secret": True, "visible": False}
+
+
+def test_copying_to_windows_reports_names_windows_refuses(local_files, tmp_path, monkeypatch):
+    class WinFS(files.LocalFS):
+        def __init__(self):
+            super().__init__()
+            self.windows = True
+
+    src_fs, dst_fs = files.LocalFS(), WinFS()
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "notes: today.txt").write_text("x")
+    t = files.FileTransfer(id="t", mode="copy", status="running", src_node_id="a", src_node_name="a",
+                           dst_node_id="b", dst_node_name="b", sources=[], destination=str(tmp_path / "b"),
+                           on_conflict="skip", started_at="now")
+    item = files._Item(str(tmp_path / "a" / "notes: today.txt"), "notes: today.txt", "file", 1, None, None)
+    with pytest.raises(files.FileError, match="Windows"):
+        files._copy_item(src_fs, dst_fs, item, str(tmp_path / "b" / "notes: today.txt"), t, files.threading.Event())
+    assert list((tmp_path / "b").iterdir()) == []
+
+
+def test_move_keeps_files_it_skipped(client, local_files, tmp_path):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    make_tree(src)
+    (dst / "proj").mkdir()
+    (dst / "proj" / "README.md").write_text("theirs")
+
+    body = {"src_node_id": a["id"], "sources": [str(src / "proj"), str(src / "photo.jpg")],
+            "dst_node_id": b["id"], "destination": str(dst), "mode": "move"}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done_with_errors" and t["skipped"] == 1
+    assert any("Kept" in e and "proj" in e for e in t["errors"])
+    # The skipped file is still at the source, everything else moved.
+    assert (src / "proj" / "README.md").read_text() == "# proj\n"
+    assert (dst / "proj" / "README.md").read_text() == "theirs"
+    assert not (src / "proj" / "src").exists() and (dst / "proj" / "src" / "main.py").exists()
+    assert not (src / "photo.jpg").exists() and (dst / "photo.jpg").exists()
+
+
+def test_keep_both_and_retry(client, local_files, tmp_path):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    make_tree(src)
+    (dst / "photo.jpg").write_bytes(b"old")
+
+    body = {"src_node_id": a["id"], "sources": [str(src / "photo.jpg"), str(src / "proj")],
+            "dst_node_id": b["id"], "destination": str(dst), "on_conflict": "rename"}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done", t
+    assert (dst / "photo.jpg").read_bytes() == b"old"
+    assert (dst / "photo (copy).jpg").read_bytes() == b"\xff\xd8" * 5000
+    assert (dst / "proj" / "README.md").exists()
+
+    # A retry runs the same transfer again, skipping what's already there.
+    res = client.post(f"/api/files/transfers/{t['id']}/retry")
+    assert res.status_code == 200, res.text
+    again = wait_transfer(client, res.json()["id"])
+    assert again["status"] == "done" and again["on_conflict"] == "skip" and again["skipped"] == again["files_total"]
+    assert client.post("/api/files/transfers/nope/retry").status_code == 404
+
+
+def test_transfer_reports_missing_sources_and_copies_the_rest(client, local_files, tmp_path):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "here.txt").write_text("x")
+    body = {"src_node_id": a["id"], "sources": [str(tmp_path / "a" / "gone.txt"), str(tmp_path / "a" / "here.txt")],
+            "dst_node_id": b["id"], "destination": str(tmp_path / "b")}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done_with_errors" and any("gone.txt" in e for e in t["errors"])
+    assert (tmp_path / "b" / "here.txt").exists()
+
+
+def test_keep_both_never_gives_two_sources_one_name(client, local_files, tmp_path):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    (src / "a.txt").write_text("first")
+    (src / "a (copy).txt").write_text("second")
+    (dst / "a.txt").write_text("theirs")
+    body = {"src_node_id": a["id"], "sources": [str(src / "a.txt"), str(src / "a (copy).txt")],
+            "dst_node_id": b["id"], "destination": str(dst), "mode": "move", "on_conflict": "rename"}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done", t
+    assert sorted(p.read_text() for p in dst.iterdir()) == ["first", "second", "theirs"]
+    assert list(src.iterdir()) == []
+
+
+def test_retry_resumes_into_the_renamed_copy(client, local_files, tmp_path, monkeypatch):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    make_tree(src)
+    (dst / "proj").mkdir()
+    (dst / "proj" / "README.md").write_text("theirs")
+    real_open, failing = files.LocalFS.open_read, {str(src / "proj" / "README.md")}
+
+    def flaky_open(self, path):
+        if path in failing:
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(self, path)
+
+    monkeypatch.setattr(files.LocalFS, "open_read", flaky_open)
+    body = {"src_node_id": a["id"], "sources": [str(src / "proj")], "dst_node_id": b["id"],
+            "destination": str(dst), "on_conflict": "rename"}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done_with_errors"
+    assert t["targets"] == {str(src / "proj"): "proj (copy)"}
+    failing.clear()
+    again = wait_transfer(client, client.post(f"/api/files/transfers/{t['id']}/retry").json()["id"])
+    assert again["status"] == "done", again
+    assert (dst / "proj (copy)" / "README.md").read_text() == "# proj\n"
+    assert (dst / "proj" / "README.md").read_text() == "theirs"
+    assert not (dst / "proj (copy) (copy)").exists()
+
+
+def test_keep_both_folds_case_for_windows_destinations(local_files, tmp_path, monkeypatch):
+    class WinFS(files.LocalFS):
+        def __init__(self):
+            super().__init__()
+            self.windows = True
+
+    nodes = {"a": files.LocalFS, "b": WinFS}
+    monkeypatch.setattr(files, "open_fs", lambda node, as_root=False: nodes[node.id]())
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    (src / "A.txt").write_text("upper")
+    (src / "a.txt").write_text("lower")
+    (dst / "a.txt").write_text("theirs")
+
+    class N:
+        def __init__(self, id):
+            self.id, self.name = id, id
+
+    req = files.FileTransferRequest(src_node_id="a", sources=[str(src / "A.txt"), str(src / "a.txt")],
+                                    dst_node_id="b", destination=str(dst), on_conflict="rename")
+    t = files.start_transfer(req, N("a"), N("b"))
+    for _ in range(200):
+        if t.status not in ("scanning", "running"):
+            break
+        t = files.get_transfer(t.id).transfer
+        time.sleep(0.01)
+    # (This fake Windows folder is really case-sensitive, so "A.txt" itself looks free.)
+    assert len({v.lower() for v in t.targets.values()}) == 2, t.targets

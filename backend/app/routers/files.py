@@ -171,6 +171,17 @@ async def cancel_transfer(transfer_id: str):
     return {"cancelled": svc.cancel_transfer(transfer_id)}
 
 
+@router.post("/transfers/{transfer_id}/retry", response_model=FileTransfer)
+async def retry_transfer(transfer_id: str):
+    """Runs a finished transfer again. Files already copied are skipped."""
+    active = svc.get_transfer(transfer_id)
+    if not active:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    if active.transfer.status in ("scanning", "running"):
+        raise HTTPException(status_code=409, detail="That transfer is still running")
+    return await start_transfer(svc.retry_request(active.transfer))
+
+
 @router.delete("/transfers")
 async def clear_transfers():
     svc.clear_finished()
