@@ -451,3 +451,33 @@ def test_retry_resumes_into_the_renamed_copy(client, local_files, tmp_path, monk
     assert (dst / "proj (copy)" / "README.md").read_text() == "# proj\n"
     assert (dst / "proj" / "README.md").read_text() == "theirs"
     assert not (dst / "proj (copy) (copy)").exists()
+
+
+def test_keep_both_folds_case_for_windows_destinations(local_files, tmp_path, monkeypatch):
+    class WinFS(files.LocalFS):
+        def __init__(self):
+            super().__init__()
+            self.windows = True
+
+    nodes = {"a": files.LocalFS, "b": WinFS}
+    monkeypatch.setattr(files, "open_fs", lambda node, as_root=False: nodes[node.id]())
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    (src / "A.txt").write_text("upper")
+    (src / "a.txt").write_text("lower")
+    (dst / "a.txt").write_text("theirs")
+
+    class N:
+        def __init__(self, id):
+            self.id, self.name = id, id
+
+    req = files.FileTransferRequest(src_node_id="a", sources=[str(src / "A.txt"), str(src / "a.txt")],
+                                    dst_node_id="b", destination=str(dst), on_conflict="rename")
+    t = files.start_transfer(req, N("a"), N("b"))
+    for _ in range(200):
+        if t.status not in ("scanning", "running"):
+            break
+        t = files.get_transfer(t.id).transfer
+        time.sleep(0.01)
+    # (This fake Windows folder is really case-sensitive, so "A.txt" itself looks free.)
+    assert len({v.lower() for v in t.targets.values()}) == 2, t.targets

@@ -1112,14 +1112,20 @@ def _scan(fs: FileSystem, src: str, rel: str, items: List[_Item], stop: threadin
             _scan(fs, join(src, name), f"{rel}/{name}", items, stop)
 
 
+def _name_key(fs: FileSystem, name: str) -> str:
+    """Names that clash on this filesystem get the same key (Windows ignores case)."""
+    return name.lower() if fs.windows else name
+
+
 def _copy_name(fs: FileSystem, directory: str, name: str, taken: frozenset = frozenset()) -> str:
-    """A free "name (copy)" in the folder, also avoiding names this transfer already gave out."""
+    """A free "name (copy)" in the folder, also avoiding names this transfer already gave out
+    (``taken`` holds their ``_name_key``)."""
     stem, ext = posixpath.splitext(name)
     if name.startswith(".") and not ext:
         stem, ext = name, ""
     for n in range(1, 1000):
         candidate = f"{stem} (copy){ext}" if n == 1 else f"{stem} (copy {n}){ext}"
-        if _fold(candidate) not in taken and not fs.exists(join(directory, candidate)):
+        if _name_key(fs, candidate) not in taken and not fs.exists(join(directory, candidate)):
             return candidate
     raise FileError("Too many copies already.")
 
@@ -1168,10 +1174,10 @@ def _run_transfer(active: ActiveTransfer, src_node: Node, dst_node: Node, src_ro
         for s in t.sources:
             name = t.targets.get(s) or posixpath.basename(s.rstrip("/"))
             same_folder = same and same_path(parent_of(s) or "/", t.destination)
-            if s not in t.targets and ((same_folder and t.mode == "copy") or _fold(name) in taken or (
+            if s not in t.targets and ((same_folder and t.mode == "copy") or _name_key(dst_fs, name) in taken or (
                     t.on_conflict == "rename" and dst_fs.exists(join(t.destination, name)))):
                 name = _copy_name(dst_fs, t.destination, name, frozenset(taken))
-            taken.add(_fold(name))
+            taken.add(_name_key(dst_fs, name))
             t.targets[s] = name
             before = len(items)
             try:
