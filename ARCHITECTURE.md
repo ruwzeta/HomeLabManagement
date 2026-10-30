@@ -44,6 +44,9 @@ Blocking work runs in worker threads. Long streams (`docker logs -f`, `docker co
 | **MLRun** | One train / val / test / predict / export of a plan: its job, node, device, progress, metrics, per-class results. |
 | **NodeDocInfo / DocDevice** | Docs details for a node (keyed by node id), or a device HomeOrch doesn't manage: type, IP and how it's assigned, MAC, VLAN, uplink (`connected_to` another node or device, link type, port), location, make / model / serial, purchase and warranty dates, specs, Markdown notes. |
 | **DocPage** | A Markdown notes page with tags and the nodes / devices it is about. |
+| **BackupTarget** | A restic repository: a folder on a node, a REST server URL, or an S3 URL with keys; its password (generated, write-only), and what the last snapshot listing found. |
+| **BackupJob** | What to back up (folders, Docker volumes, HomeOrch's database) on which node into which target, excludes, containers to stop, schedule, retention, and the last result. |
+| **BackupRun** | Every backup, restore and check: node, trigger, status (`warning` when some files couldn't be read), snapshot id, stats, log. |
 
 Schema changes are applied at startup by adding missing columns, so existing databases upgrade in place.
 
@@ -102,6 +105,8 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `artifacts`, `files/{path}`) |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 | `/api/insights` | `summary`, per node `metrics` and `containers` history (`?range=` 1h, 24h, 7d or 30d), `alerts`, `alert-settings` |
+| `/api/backups` | Overview (jobs with next run / overdue, targets, running runs); `targets` (+ `password`, `snapshots`, `check`, `restore`); `jobs` (+ `run`); `runs` (+ `stream`, `cancel`); `homeorch.db` download |
+| `/api/files` | Per node: info (home, drives, root access), `list`, `preview`, `download` (folders as zip), `upload` (PUT, body streamed), `mkdir`, `rename`, `delete`, `root-access`; `transfers` (start, list, cancel, clear) |
 | `/api/docs` | Overview (nodes merged with devices, plus issues), `nodes/{id}` details, `devices`, `pages`, `export.md` |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
 
@@ -146,7 +151,23 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - **Network map**: the UI lays out the uplink tree top-down (leaves get a slot, parents centre over their children); entries with no uplink and nothing below them are listed separately.
 - **Export** (`GET /api/docs/export.md`): issues, the IP table, the map as a Mermaid flowchart, a section per entry, then every page with its headings demoted under the page title. Notes are rendered in the UI by a small Markdown renderer that builds React elements (no raw HTML, only http(s) links).
 
-## 11. Technology
+## 11. Backups
+
+- **Runner** (`restic.py`): every step is a `docker run --rm restic/restic` on a node, labelled `homeorch.backup=<run id>`. Folders are mounted read-only under `/hostfs` (so `/etc` can't shadow the container's own), volumes under `/volumes/<name>`, and a consistent copy of HomeOrch's database (SQLite online backup, uploaded over SFTP and deleted afterwards) at `/homeorch`. Snapshots keep those paths, which is how an in-place restore mounts each one back read-write at its origin. Repository location, password and S3 keys go in `<deploy dir>/backups/.homeorch/<target>.env` (mode 600, directory 700) passed with `--env-file`, never on a command line. The restic cache lives in `<deploy dir>/backups/.cache`.
+- **Repositories in a folder on a node** are opened over SFTP (`sftp.command`) as that node's SSH user, even by the node itself, so a root container never leaves files the SFTP user can't change. HomeOrch's ed25519 key (generated once, kept in `app_settings`) is copied to the node running restic and added to the repository node's `authorized_keys` with `restrict`; host keys are trusted on first use from the node running restic. Only a repository on the HomeOrch machine (a `local` node) is bind-mounted, and only its own jobs can use it.
+- **A backup** checks that each folder and volume exists (`docker run -v` would quietly create an empty volume), opens the repository (`cat config`; exit 10 creates it with `init`, anything else such as a wrong password fails), clears stale locks, stops the listed containers that are running, runs `backup --json --host <node id> --tag homeorch --tag job:<id>`, starts the containers again, then `forget --group-by host,tags` with the job's `--keep-*` rules (plus `--prune`). Exit 3 (unreadable files) is a warning, not a failure.
+- **Runs** work like OS updates: a worker thread, a log the UI tails, one run per node and per repository at a time. Runs found `running` after a restart are marked failed. Cancel removes the run's container by label.
+- **Scheduler** (`backup_scheduler.py`): every minute, starts each job whose scheduled time has passed (once per slot, caught up within 24 hours), one at a time. New and rescheduled jobs only count times from then on. A job is overdue when its last success is older than the longest gap in its schedule plus 6 hours. Failures post a Home Assistant notification, cleared by the next success.
+
+## 12. Files
+
+- **Access** (`services/files.py`): SFTP over the node's SSH connection (paramiko), or `os` for the `local` node. Paths in the API are SFTP-style POSIX strings; Windows' OpenSSH SFTP server spells them `/C:/Users/me`, and HomeOrch shows `/` there as the list of drives (from the server's root listing, or by trying each letter). `C:\x` typed by the user is normalised to `/C:/x`.
+- **Sessions** are pooled per node and user/root for 90 seconds, so browsing reuses one SSH connection. A changed node (host, port, user, credentials) gets a new key, so stale sessions aren't reused.
+- **Root** on Linux: `/etc/sudoers.d/homeorch-files` allows `<user> ALL=(root) NOPASSWD: <sftp-server>` (path from a fixed list). A root session runs `sudo -n <sftp-server>` on an exec channel and speaks SFTP over it. Installing it works like the OS update helper (password file in a `mktemp -d` folder, `visudo -c`, `install`); removing it deletes the file through the root session.
+- **Uploads** stream the request body to `.<name>.homeorch-part` next to the target and rename it into place when complete, keeping an existing file's mode (and owner, as root). Downloads are always `attachment` with `nosniff`; folders are zipped on the fly (deflate level 1, zip64, links skipped, unreadable files listed in `_HOMEORCH_ERRORS.txt`). Previews return at most 512 KB as JSON text.
+- **Transfers** run in a worker thread with their own connections (the source and destination may be the same node, or root and user on one node). A scan lists every item first for totals, then folders are created and files copied in 1 MB chunks through HomeOrch to a `.homeorch-part` file, which is renamed into place (mode and mtime kept where both sides are POSIX). Links are recreated between POSIX nodes and skipped otherwise. A move within one node is a rename when possible; otherwise the copy runs and sources are deleted only if every part of them copied. Transfers live in memory (last 30) and stop if HomeOrch restarts.
+
+## 13. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.

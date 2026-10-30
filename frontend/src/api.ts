@@ -53,6 +53,20 @@ import type {
   DocDeviceInput,
   DocPage,
   DocPageInput,
+  BackupOverview,
+  BackupTarget,
+  BackupTargetInput,
+  BackupJob,
+  BackupJobInput,
+  BackupRun,
+  BackupSnapshot,
+  RestoreRequest,
+  StartedBackupRun,
+  FileNodeInfo,
+  FileListing,
+  FilePreview,
+  FileTransfer,
+  FileTransferRequest,
 } from './types';
 
 const API_BASE = '/api';
@@ -363,6 +377,106 @@ export const api = {
     json<DocPage>(`/docs/pages/${enc(id)}`, { method: 'PUT', body: JSON.stringify(page) }),
   deleteDocPage: async (id: string) => {
     await apiFetch(`/docs/pages/${enc(id)}`, { method: 'DELETE' });
+  },
+  // Backups
+  getBackups: () => json<BackupOverview>('/backups'),
+  createBackupTarget: (t: BackupTargetInput) =>
+    json<BackupTarget>('/backups/targets', { method: 'POST', body: JSON.stringify(t) }),
+  updateBackupTarget: (id: string, t: BackupTargetInput) =>
+    json<BackupTarget>(`/backups/targets/${enc(id)}`, { method: 'PUT', body: JSON.stringify(t) }),
+  deleteBackupTarget: (id: string) => json<{ message: string }>(`/backups/targets/${enc(id)}`, { method: 'DELETE' }),
+  getBackupTargetPassword: (id: string) => json<{ password: string }>(`/backups/targets/${enc(id)}/password`),
+  getBackupSnapshots: (id: string) => json<BackupSnapshot[]>(`/backups/targets/${enc(id)}/snapshots`),
+  checkBackupTarget: (id: string, readDataPercent = 0) =>
+    json<StartedBackupRun>(`/backups/targets/${enc(id)}/check?read_data_percent=${readDataPercent}`, { method: 'POST' }),
+  restoreBackup: (targetId: string, req: RestoreRequest) =>
+    json<StartedBackupRun>(`/backups/targets/${enc(targetId)}/restore`, { method: 'POST', body: JSON.stringify(req) }),
+  createBackupJob: (j: BackupJobInput) => json<BackupJob>('/backups/jobs', { method: 'POST', body: JSON.stringify(j) }),
+  updateBackupJob: (id: string, j: BackupJobInput) =>
+    json<BackupJob>(`/backups/jobs/${enc(id)}`, { method: 'PUT', body: JSON.stringify(j) }),
+  deleteBackupJob: (id: string) => json<{ message: string }>(`/backups/jobs/${enc(id)}`, { method: 'DELETE' }),
+  runBackupJob: (id: string) => json<StartedBackupRun>(`/backups/jobs/${enc(id)}/run`, { method: 'POST' }),
+  getBackupRuns: (limit = 50) => json<BackupRun[]>(`/backups/runs?limit=${limit}`),
+  getBackupRun: (id: string) => json<BackupRun>(`/backups/runs/${enc(id)}`),
+  cancelBackupRun: (id: string) => json<{ message: string }>(`/backups/runs/${enc(id)}/cancel`, { method: 'POST' }),
+  backupRunStreamPath: (runId: string) => `/backups/runs/${enc(runId)}/stream`,
+  // Files
+  getFileNodeInfo: (nodeId: string) => json<FileNodeInfo>(`/files/nodes/${enc(nodeId)}`),
+  listFiles: (nodeId: string, path: string, asRoot = false) =>
+    json<FileListing>(`/files/nodes/${enc(nodeId)}/list?path=${enc(path)}&as_root=${asRoot}`),
+  previewFile: (nodeId: string, path: string, asRoot = false) =>
+    json<FilePreview>(`/files/nodes/${enc(nodeId)}/preview?path=${enc(path)}&as_root=${asRoot}`),
+  makeFolder: (nodeId: string, path: string, asRoot = false) =>
+    json<{ path: string }>(`/files/nodes/${enc(nodeId)}/mkdir`, { method: 'POST', body: JSON.stringify({ path, as_root: asRoot }) }),
+  renameFile: (nodeId: string, source: string, destination: string, asRoot = false) =>
+    json<{ path: string }>(`/files/nodes/${enc(nodeId)}/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ source, destination, as_root: asRoot }),
+    }),
+  deleteFiles: (nodeId: string, paths: string[], asRoot = false) =>
+    json<{ removed: number }>(`/files/nodes/${enc(nodeId)}/delete`, { method: 'POST', body: JSON.stringify({ paths, as_root: asRoot }) }),
+  saveTextFile: (nodeId: string, path: string, text: string, asRoot = false) =>
+    json<{ path: string; size: number }>(`/files/nodes/${enc(nodeId)}/upload?path=${enc(path)}&overwrite=true&as_root=${asRoot}`, {
+      method: 'PUT',
+      body: text,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    }),
+  /** Uploads one file with progress (fetch can't report upload progress). */
+  uploadFile(
+    nodeId: string,
+    path: string,
+    file: Blob,
+    opts: { overwrite: boolean; mkdirs: boolean; asRoot: boolean; onProgress: (sent: number) => void; signal?: AbortSignal }
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const q = `path=${enc(path)}&overwrite=${opts.overwrite}&mkdirs=${opts.mkdirs}&as_root=${opts.asRoot}`;
+      xhr.open('PUT', `${API_BASE}/files/nodes/${enc(nodeId)}/upload?${q}`);
+      const token = getToken();
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (e) => opts.onProgress(e.loaded);
+      xhr.onload = () => {
+        if (xhr.status === 401) {
+          window.dispatchEvent(new Event('homeorch:auth-required'));
+          reject(new AuthRequiredError());
+        } else if (xhr.status >= 200 && xhr.status < 300) {
+          resolve();
+        } else {
+          let detail = `${xhr.status} ${xhr.statusText}`;
+          try {
+            const body = JSON.parse(xhr.responseText);
+            if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+          } catch {
+            // non-JSON error body
+          }
+          reject(new Error(detail));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Upload failed: network error'));
+      xhr.onabort = () => reject(new Error('Upload cancelled'));
+      opts.signal?.addEventListener('abort', () => xhr.abort());
+      xhr.send(file);
+    });
+  },
+  fileDownloadUrl(nodeId: string, path: string, asRoot = false): string {
+    const token = getToken();
+    return `${API_BASE}/files/nodes/${enc(nodeId)}/download?path=${enc(path)}&as_root=${asRoot}${token ? `&token=${enc(token)}` : ''}`;
+  },
+  enableRootFiles: (nodeId: string, sudoPassword: string) =>
+    json<FileNodeInfo>(`/files/nodes/${enc(nodeId)}/root-access`, {
+      method: 'POST',
+      body: JSON.stringify({ sudo_password: sudoPassword || null }),
+    }),
+  disableRootFiles: (nodeId: string) => json<FileNodeInfo>(`/files/nodes/${enc(nodeId)}/root-access`, { method: 'DELETE' }),
+  getFileTransfers: () => json<FileTransfer[]>('/files/transfers'),
+  startFileTransfer: (req: FileTransferRequest) =>
+    json<FileTransfer>('/files/transfers', { method: 'POST', body: JSON.stringify(req) }),
+  cancelFileTransfer: (id: string) => json<{ cancelled: boolean }>(`/files/transfers/${enc(id)}/cancel`, { method: 'POST' }),
+  clearFileTransfers: () => json<{ message: string }>('/files/transfers', { method: 'DELETE' }),
+  homeorchDatabaseUrl(): string {
+    const token = getToken();
+    return `${API_BASE}/backups/homeorch.db${token ? `?token=${enc(token)}` : ''}`;
   },
   docsExportUrl(): string {
     const token = getToken();

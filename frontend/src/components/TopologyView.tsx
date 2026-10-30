@@ -105,6 +105,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
             Windows WSL2
           </span>
         );
+      case 'windows':
+        return (
+          <span className="px-2 py-0.5 rounded text-xs font-semibold bg-blue-950 text-blue-400 border border-blue-800">
+            Windows
+          </span>
+        );
       default:
         return (
           <span className="px-2 py-0.5 rounded text-xs font-semibold bg-gray-800 text-gray-300">

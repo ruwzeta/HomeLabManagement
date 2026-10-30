@@ -30,7 +30,7 @@ export interface Node {
   id: string;
   name: string;
   hostname: string;
-  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'debian' | 'fedora' | 'arch' | 'other';
+  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'windows' | 'debian' | 'fedora' | 'arch' | 'other';
   connection_type: 'ssh' | 'local';
   cpu_cores: number;
   ram_gb: number;
@@ -909,4 +909,222 @@ export interface DocPage extends DocPageInput {
   id: string;
   created_at: string;
   updated_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Backups (restic)
+// ---------------------------------------------------------------------------
+
+export type BackupTargetKind = 'node' | 'rest' | 's3';
+export type BackupSourceKind = 'path' | 'volume' | 'homeorch';
+export type BackupRunKind = 'backup' | 'restore' | 'check';
+export type BackupRunStatus = 'running' | 'success' | 'warning' | 'error' | 'cancelled';
+
+export interface BackupTargetInput {
+  name: string;
+  kind: BackupTargetKind;
+  node_id: string;
+  path: string;
+  url: string;
+  access_key_id?: string | null;
+  secret_access_key?: string | null;
+  password?: string | null;
+}
+
+export interface BackupTarget extends BackupTargetInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  initialized: boolean;
+  last_checked: string | null;
+  last_error: string | null;
+  snapshot_count: number | null;
+  has_password: boolean;
+  has_secret_access_key: boolean;
+}
+
+export interface BackupSource {
+  kind: BackupSourceKind;
+  value: string;
+}
+
+export interface BackupSchedule {
+  enabled: boolean;
+  days: Weekday[];
+  time: string;
+}
+
+export interface BackupRetention {
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  keep_yearly: number;
+  prune: boolean;
+}
+
+export interface BackupJobInput {
+  name: string;
+  node_id: string;
+  target_id: string;
+  sources: BackupSource[];
+  excludes: string[];
+  stop_containers: string[];
+  schedule: BackupSchedule;
+  retention: BackupRetention;
+}
+
+export interface BackupJob extends BackupJobInput {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  last_run_id: string | null;
+  last_run_at: string | null;
+  last_status: BackupRunStatus | null;
+  last_summary: string;
+  last_success_at: string | null;
+  last_snapshot_id: string | null;
+  node_name: string;
+  target_name: string;
+  next_run: string | null;
+  overdue: boolean;
+  running_run_id: string | null;
+}
+
+export interface BackupStats {
+  files_new: number;
+  files_changed: number;
+  files_unmodified: number;
+  data_added: number;
+  total_files_processed: number;
+  total_bytes_processed: number;
+  duration_seconds: number;
+  errors: number;
+}
+
+export interface BackupRun {
+  id: string;
+  kind: BackupRunKind;
+  trigger: 'manual' | 'schedule';
+  job_id: string | null;
+  target_id: string;
+  node_id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: BackupRunStatus;
+  summary: string;
+  snapshot_id: string | null;
+  stats: BackupStats | null;
+  log: string;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  short_id: string;
+  time: string;
+  hostname: string;
+  node_id: string | null;
+  job_id: string | null;
+  paths: string[];
+  tags: string[];
+  files: number | null;
+  size: number | null;
+}
+
+export interface BackupOverview {
+  jobs: BackupJob[];
+  targets: BackupTarget[];
+  running: BackupRun[];
+}
+
+export interface RestoreRequest {
+  snapshot_id: string;
+  node_id?: string | null;
+  mode: 'folder' | 'in_place';
+  target_path: string;
+  include: string;
+}
+
+export interface StartedBackupRun {
+  run_id: string;
+  node_id: string;
+  kind: BackupRunKind;
+}
+
+// Files
+
+export interface FileRoot {
+  label: string;
+  path: string;
+}
+
+export type FileRootAccess = 'root' | 'ready' | 'setup' | 'windows' | 'unsupported';
+
+export interface FileNodeInfo {
+  node_id: string;
+  home: string;
+  windows: boolean;
+  roots: FileRoot[];
+  root_access: FileRootAccess;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file' | 'link' | 'other';
+  size: number | null;
+  modified: string | null;
+  mode: string | null;
+  target_kind: 'dir' | 'file' | 'link' | 'other' | 'broken' | null;
+}
+
+export interface FileListing {
+  path: string;
+  parent: string | null;
+  windows: boolean;
+  entries: FileEntry[];
+}
+
+export interface FilePreview {
+  path: string;
+  size: number;
+  truncated: boolean;
+  binary: boolean;
+  text: string;
+}
+
+export type FileTransferStatus = 'scanning' | 'running' | 'done' | 'done_with_errors' | 'failed' | 'cancelled';
+
+export interface FileTransferRequest {
+  src_node_id: string;
+  sources: string[];
+  dst_node_id: string;
+  destination: string;
+  mode: 'copy' | 'move';
+  on_conflict: 'skip' | 'overwrite';
+  src_as_root: boolean;
+  dst_as_root: boolean;
+}
+
+export interface FileTransfer {
+  id: string;
+  mode: 'copy' | 'move';
+  status: FileTransferStatus;
+  src_node_id: string;
+  src_node_name: string;
+  dst_node_id: string;
+  dst_node_name: string;
+  sources: string[];
+  destination: string;
+  on_conflict: 'skip' | 'overwrite';
+  label: string;
+  files_total: number;
+  files_done: number;
+  skipped: number;
+  bytes_total: number;
+  bytes_done: number;
+  current: string | null;
+  errors: string[];
+  started_at: string;
+  finished_at: string | null;
 }

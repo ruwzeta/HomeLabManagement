@@ -32,6 +32,8 @@ class UpdateBusyError(Exception):
 def eligibility(node: Node) -> Tuple[bool, Optional[str]]:
     if node.os_type == "windows_wsl":
         return False, "WSL runs inside Windows; update it from Windows."
+    if node.os_type == "windows":
+        return False, "Windows updates itself through Windows Update."
     if node.connection_type == "local":
         return False, "This is the machine running HomeOrch."
     return True, None

@@ -14,7 +14,7 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    deploy, devservers, docs, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    backups, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
 )
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
@@ -23,7 +23,10 @@ from app.services.host_agent import HostAgentError
 from app.services.llm import LLMError
 from app.services.media import MediaError
 from app.services.ml import MLError
-from app.services import insights as insights_service, update_scheduler, update_service
+from app.services import (
+    backup_scheduler, backup_service, insights as insights_service, update_scheduler, update_service,
+)
+from app.services.restic import BackupError
 from app.services.os_updates import UpdateError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -40,11 +43,13 @@ async def lifespan(app: FastAPI):
         logging.getLogger("homeorch").info("Using the API token saved in %s.", settings.api_token_file)
     scheduler = asyncio.create_task(update_scheduler.run_forever()) if settings.update_scheduler else None
     sampler = asyncio.create_task(insights_service.run_forever()) if settings.metrics_sampler else None
+    backups_task = asyncio.create_task(backup_scheduler.run_forever()) if settings.backup_scheduler else None
     yield
-    for task in (scheduler, sampler):
+    for task in (scheduler, sampler, backups_task):
         if task:
             task.cancel()
     await update_service.shutdown()
+    await backup_service.shutdown()
 
 
 app = FastAPI(title=settings.app_name, version=settings.version, lifespan=lifespan)
@@ -115,6 +120,16 @@ async def update_busy_handler(_: Request, exc: update_service.UpdateBusyError):
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
+@app.exception_handler(BackupError)
+async def backup_error_handler(_: Request, exc: BackupError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(backup_service.BackupBusyError)
+async def backup_busy_handler(_: Request, exc: backup_service.BackupBusyError):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
 @app.exception_handler(MLError)
 async def ml_error_handler(_: Request, exc: MLError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
@@ -139,6 +154,8 @@ app.include_router(updates.router)
 app.include_router(ml.router)
 app.include_router(insights.router)
 app.include_router(docs.router)
+app.include_router(backups.router)
+app.include_router(files.router)
 
 
 @app.get("/api/health")

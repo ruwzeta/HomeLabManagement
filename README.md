@@ -27,6 +27,8 @@ It is agentless: nodes are reached over **SSH**, and the machine running HomeOrc
 - **🔄 OS updates** — the Updates tab checks every Linux node (apt, dnf or pacman) for pending package updates, flags security updates, installs them with a live log, reboots when a kernel update needs it and waits for the node to come back, and keeps a history of every run. Per node you can hold back packages and pick a policy: manual, nightly check, or nightly check plus install in a weekly maintenance window with optional auto-reboot. Failures and security updates left for a week raise a Home Assistant notification.
 - **📊 Insights** — the **Analytics** tab samples every node once a minute (CPU, memory, disk, network, GPU, plus CPU / memory / network / restarts per container) and charts it over 1 hour to 30 days, with uptime per node and a summary of deploys, OS updates, ML runs and jobs. **Alerts** for a node offline, a disk nearly full or a container stuck restarting show in the tab and as Home Assistant notifications (thresholds are editable). The **Logs** tab reads a container's logs on request or follows them live, with text and error-level filters and a download; logs are not stored.
 - **📖 Docs** — one place for hardware specs, IP assignments, how everything is wired and how it's set up. Nodes come in with what HomeOrch already knows (address, CPU, RAM, disk, GPU, services and their ports); add location, make and model, serial, warranty, MAC, VLAN and Markdown notes, plus devices HomeOrch doesn't manage (router, switches, access points, consoles, smart home). The **IP plan** groups addresses by subnet, the **network map** draws itself from what each device is plugged into, **Notes** holds Markdown runbooks linked to nodes, and duplicate IPs or warranties about to end are flagged. **Export** downloads everything as one Markdown file with a Mermaid diagram, for a backup or to import into Notion or Docmost.
+- **📂 Files** — a two-pane file manager for every machine, Linux and Windows, over SSH (SFTP) instead of SMB shares. Browse any folder, upload (files, folders, drag and drop) and download (folders as .zip), create, rename and delete, preview and edit text files, and copy or move files and folders between machines with progress, cancel and a skip / replace choice for existing files. Linux nodes are browsed as the SSH user, with opt-in root access per node.
+- **🗄️ Backups** — encrypted, deduplicated backups with [restic](https://restic.net), run in a short-lived `restic/restic` container on the node that holds the data (nothing to install but Docker). Back up folders, Docker volumes and HomeOrch's own database to a folder on any node (reached over SFTP with a key HomeOrch sets up), a restic REST server, or S3-compatible storage such as Backblaze B2. Each job has a schedule, a retention policy (keep last / daily / weekly / monthly / yearly, with prune), containers to stop while it runs (databases), and excludes. The tab shows each job's last result and next run, flags failed or overdue jobs, lists a repository's snapshots, verifies it (`restic check`, optionally reading data back) and restores a snapshot into a new folder or back in place. Failures raise a Home Assistant notification.
 - **📚 Catalog + custom services** — built-ins for media, *arr, local LLMs, ML, databases, privacy and monitoring, plus **your own containers** added from the UI.
 - **⚡ Deployment** — generates `docker-compose.yml` + `.env` per node, deploys with a live terminal, `docker compose down` to stop, deployment history, and a zip export for GitOps / offline use.
 - **🛡️ Security** — API token (generated if you don't set one), cross-site and DNS-rebinding protection, SSH host-key pinning (trust on first use; a changed key is refused), SSH passwords never returned by the API.
@@ -93,6 +95,8 @@ Set `HOMEORCH_SEED_DEMO=true` on an empty database to explore with the example 4
 | `HOMEORCH_COMMAND_TIMEOUT` | `30` | Seconds per remote command. |
 | `HOMEORCH_METRICS_SAMPLER` | `true` | Sample every node each minute for Analytics and alerts. Raw samples kept 7 days, hourly averages 90 days. |
 | `HOMEORCH_UPDATE_SCHEDULER` | `true` | Nightly OS update checks and installs in each node's window. Windows use the container's `TZ`. |
+| `HOMEORCH_BACKUP_SCHEDULER` | `true` | Run backup jobs at their scheduled times (the container's `TZ`). |
+| `HOMEORCH_RESTIC_IMAGE` | `restic/restic:0.18.0` | Image that runs restic on the nodes. |
 
 ---
 
@@ -110,6 +114,26 @@ ssh-copy-id homelab@<node-ip>      # from the HomeOrch machine: key auth is reco
 ### OS updates
 
 Checking for updates needs nothing extra (on Arch, install `pacman-contrib` for `checkupdates`). To install updates and reboot from HomeOrch, open the node's row in the **Updates** tab and click **Prepare**. It installs `/usr/local/sbin/homeorch-update` (root-owned, fixed subcommands only) and `/etc/sudoers.d/homeorch-update`, which lets the SSH user run that one file with `sudo` and nothing else. The sudo password you type is used for that SSH session only and is not stored. Set `TZ` (e.g. `America/Toronto`) so maintenance windows use your local time.
+
+### Backups
+
+Nodes only need Docker. A repository in a **folder on a node** is reached over SFTP as that node's SSH user (also by backups of that node itself, so every file in it has one owner), with a key HomeOrch generates once and adds to the user's `~/.ssh/authorized_keys` (as a `restrict` key: no forwarding or PTY). That user needs write access to the folder, or to its parent so restic can create it. A repository on the machine running HomeOrch is mounted directly and can only be used by jobs on that machine. Each repository gets a generated password: open **Password** in the Backups tab and keep a copy outside HomeOrch, because the backups can't be read without it. Restores into a folder go to `<deploy dir>/backups/restore/` unless you choose another path.
+
+### Files
+
+The **Files** tab works over SFTP, which comes with the SSH server, so Linux nodes need nothing extra. Files are read and written as the node's SSH user. For system folders and other users' files, click the shield in a pane and **Enable root access**: HomeOrch adds `/etc/sudoers.d/homeorch-files`, which lets the SSH user start the SFTP server (`sftp-server`) as root and nothing else, using the sudo password once without storing it. Each pane then has a **User / Root** switch. The same dialog turns it off again. Root access means anyone holding HomeOrch's API token can change any file on that node.
+
+**Windows PCs** need the OpenSSH Server that ships with Windows (Docker isn't needed for file access):
+
+```powershell
+# Admin PowerShell
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Start-Service sshd; Set-Service sshd -StartupType Automatic
+```
+
+Then add the PC in **Nodes** with OS **Windows (OpenSSH, files only)**, your Windows user name and password (or a key). An administrator account sees every drive with full access; `/` lists the drives, and paths can be typed as `C:\Users\me`. Other tabs that need Docker will show the PC as offline.
+
+The machine running HomeOrch is the **This host** node. Under Docker that is the container's own filesystem, so to reach the PC's files add it as a separate Windows node with hostname `host.docker.internal`.
 
 ### GPU nodes
 

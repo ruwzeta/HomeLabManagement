@@ -15,6 +15,7 @@ import logging
 import os
 import queue
 import shlex
+import shutil
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -54,6 +55,10 @@ class Executor:
         raise NotImplementedError
 
     def write_file(self, path: str, content: str, mode: int = 0o644) -> None:
+        raise NotImplementedError
+
+    def upload_file(self, local_path: str, path: str, mode: int = 0o600) -> None:
+        """Copies a file from the machine running HomeOrch to the node."""
         raise NotImplementedError
 
     def read_file(self, path: str, max_bytes: int) -> bytes:
@@ -153,6 +158,12 @@ class LocalExecutor(Executor):
         target = Path(os.path.expanduser(path))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
+        os.chmod(target, mode)
+
+    def upload_file(self, local_path: str, path: str, mode: int = 0o600) -> None:
+        target = Path(os.path.expanduser(path))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local_path, target)
         os.chmod(target, mode)
 
     def read_file(self, path: str, max_bytes: int) -> bytes:
@@ -269,6 +280,17 @@ class SSHExecutor(Executor):
             with sftp.file(path, "w") as f:
                 f.write(content)
             sftp.chmod(path, mode)
+        finally:
+            sftp.close()
+
+    def upload_file(self, local_path: str, path: str, mode: int = 0o600) -> None:
+        sftp = self._client.open_sftp()
+        try:
+            # Created with the final mode, so the file is never readable by others in between.
+            with sftp.file(path, "wb") as f:
+                sftp.chmod(path, mode)
+                with open(local_path, "rb") as src:
+                    shutil.copyfileobj(src, f, 1 << 20)
         finally:
             sftp.close()
 
