@@ -16,6 +16,7 @@ import { Backups } from './components/Backups';
 import { Analytics } from './components/Analytics';
 import { Logs } from './components/Logs';
 import { Docs } from './components/Docs';
+import { Files } from './components/Files';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
@@ -28,7 +29,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'logs' | 'docs' | 'backups';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'logs' | 'docs' | 'backups' | 'files';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -292,6 +293,8 @@ export function App() {
           {activeTab === 'updates' && <OsUpdates onSecurityCount={setSecurityUpdates} />}
 
           {activeTab === 'backups' && <Backups nodes={nodes} onProblemCount={setBackupProblems} />}
+
+          {activeTab === 'files' && <Files nodes={nodes} />}
 
           {activeTab === 'ai' && <AILab nodes={nodes} onNavigateToPlanner={() => setActiveTab('planner')} />}
 

@@ -50,6 +50,17 @@ in the background. It listens only on `127.0.0.1:8765` and needs the same API to
 Toggle **All listening ports** to also see other apps, Docker Desktop and system services. HomeOrch won't let you
 stop Docker, WSL, system processes or your terminal.
 
+## Files tab (this PC's drives)
+
+"This host" is the inside of the HomeOrch container, not your C: drive. To browse and copy files on this PC (and other Windows PCs) from the **Files** tab, turn on Windows' OpenSSH Server once, in an **admin** PowerShell:
+
+```powershell
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Start-Service sshd; Set-Service sshd -StartupType Automatic
+```
+
+Then **Nodes → Add node**: hostname `host.docker.internal` for this PC (its LAN IP for other PCs), OS **Windows (OpenSSH, files only)**, port 22, your Windows user name, and either your password or a key. Admin accounts see every drive. The installer adds a firewall rule for port 22 on private networks; don't forward it on your router.
+
 ## Opening it from other devices (phone, laptop)
 
 Run this once in an **admin** PowerShell to allow port 8000 on private networks:

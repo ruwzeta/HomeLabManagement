@@ -106,6 +106,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 | `/api/insights` | `summary`, per node `metrics` and `containers` history (`?range=` 1h, 24h, 7d or 30d), `alerts`, `alert-settings` |
 | `/api/backups` | Overview (jobs with next run / overdue, targets, running runs); `targets` (+ `password`, `snapshots`, `check`, `restore`); `jobs` (+ `run`); `runs` (+ `stream`, `cancel`); `homeorch.db` download |
+| `/api/files` | Per node: info (home, drives, root access), `list`, `preview`, `download` (folders as zip), `upload` (PUT, body streamed), `mkdir`, `rename`, `delete`, `root-access`; `transfers` (start, list, cancel, clear) |
 | `/api/docs` | Overview (nodes merged with devices, plus issues), `nodes/{id}` details, `devices`, `pages`, `export.md` |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
 
@@ -158,7 +159,15 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - **Runs** work like OS updates: a worker thread, a log the UI tails, one run per node and per repository at a time. Runs found `running` after a restart are marked failed. Cancel removes the run's container by label.
 - **Scheduler** (`backup_scheduler.py`): every minute, starts each job whose scheduled time has passed (once per slot, caught up within 24 hours), one at a time. New and rescheduled jobs only count times from then on. A job is overdue when its last success is older than the longest gap in its schedule plus 6 hours. Failures post a Home Assistant notification, cleared by the next success.
 
-## 12. Technology
+## 12. Files
+
+- **Access** (`services/files.py`): SFTP over the node's SSH connection (paramiko), or `os` for the `local` node. Paths in the API are SFTP-style POSIX strings; Windows' OpenSSH SFTP server spells them `/C:/Users/me`, and HomeOrch shows `/` there as the list of drives (from the server's root listing, or by trying each letter). `C:\x` typed by the user is normalised to `/C:/x`.
+- **Sessions** are pooled per node and user/root for 90 seconds, so browsing reuses one SSH connection. A changed node (host, port, user, credentials) gets a new key, so stale sessions aren't reused.
+- **Root** on Linux: `/etc/sudoers.d/homeorch-files` allows `<user> ALL=(root) NOPASSWD: <sftp-server>` (path from a fixed list). A root session runs `sudo -n <sftp-server>` on an exec channel and speaks SFTP over it. Installing it works like the OS update helper (password file in a `mktemp -d` folder, `visudo -c`, `install`); removing it deletes the file through the root session.
+- **Uploads** stream the request body to `.<name>.homeorch-part` next to the target and rename it into place when complete, keeping an existing file's mode (and owner, as root). Downloads are always `attachment` with `nosniff`; folders are zipped on the fly (deflate level 1, zip64, links skipped, unreadable files listed in `_HOMEORCH_ERRORS.txt`). Previews return at most 512 KB as JSON text.
+- **Transfers** run in a worker thread with their own connections (the source and destination may be the same node, or root and user on one node). A scan lists every item first for totals, then folders are created and files copied in 1 MB chunks through HomeOrch to a `.homeorch-part` file, which is renamed into place (mode and mtime kept where both sides are POSIX). Links are recreated between POSIX nodes and skipped otherwise. A move within one node is a rename when possible; otherwise the copy runs and sources are deleted only if every part of them copied. Transfers live in memory (last 30) and stop if HomeOrch restarts.
+
+## 13. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.

@@ -187,7 +187,8 @@ def container_rows(node_id: str, containers: List[dict], ts: int) -> List[dict]:
 
 
 async def collect(now: Optional[float] = None) -> List[Tuple[Node, NodeSample]]:
-    nodes = await db.get_all_nodes()
+    # Windows nodes are reached for files only: no Linux metrics, and no offline alerts.
+    nodes = [n for n in await db.get_all_nodes() if n.os_type != "windows"]
 
     async def one(node: Node) -> NodeSample:
         try:
