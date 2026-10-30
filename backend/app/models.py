@@ -101,6 +101,7 @@ class ServiceTemplate(BaseModel):
     # or generated secrets, e.g. "{{secret:postgres_password}}".
     env_variables: dict[str, str] = {}
     command: Optional[list[str]] = None
+    init: bool = False
     shm_size: Optional[str] = None
     ipc: Optional[str] = None
     cap_add: list[str] = []

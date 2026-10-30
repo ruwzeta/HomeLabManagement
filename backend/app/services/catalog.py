@@ -32,10 +32,11 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
     ),
     ServiceTemplate(
         id="jellyseerr",
-        name="Jellyseerr",
+        name="Seerr",
         category="media",
         description="Request management and media discovery tool for Jellyfin, Plex, and the *arr stack.",
-        image="fallenbagel/jellyseerr:latest",
+        image="ghcr.io/seerr-team/seerr:latest",
+        init=True,
         default_ports=[PortMapping(host=5055, container=5055, protocol="tcp")],
         min_ram_mb=512,
         min_cpu_cores=1.0,
@@ -50,7 +51,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
             "JELLYFIN_HOST": "{{service:jellyfin:url}}",
         },
         dependencies=["jellyfin"],
-        docs_url="https://docs.jellyseerr.dev/",
+        docs_url="https://docs.seerr.dev/",
         default_enabled=True,
     ),
 

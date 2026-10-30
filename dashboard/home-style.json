@@ -1,0 +1,52 @@
+{
+  "home_header": {
+    "card": {"type": "markdown", "text_only": true, "content": "# Home\nMake yourself at home."},
+    "layout": "responsive",
+    "badges_position": "bottom"
+  },
+  "home_banner": {
+    "type": "picture",
+    "image": "/local/home-style/home-banner.jpg",
+    "alt_text": "A cozy living room with warm lamplight and blue evening light",
+    "tap_action": {"action": "none"},
+    "hold_action": {"action": "none"},
+    "grid_options": {"columns": "full"}
+  },
+  "home_links": {
+    "type": "grid",
+    "cards": [
+      {"type": "heading", "heading": "Explore", "icon": "mdi:compass-outline"},
+      {
+        "type": "vertical-stack",
+        "grid_options": {"columns": 6},
+        "cards": [
+          {"type": "picture", "image": "/local/home-style/coffee-brunch.jpg", "alt_text": "Open Coffee and food ideas", "tap_action": {"action": "navigate", "navigation_path": "/home-dashoard/coffee"}, "hold_action": {"action": "none"}},
+          {"type": "button", "name": "Coffee & food", "show_icon": false, "show_state": false, "tap_action": {"action": "navigate", "navigation_path": "/home-dashoard/coffee"}, "hold_action": {"action": "none"}}
+        ]
+      },
+      {
+        "type": "vertical-stack",
+        "grid_options": {"columns": 6},
+        "cards": [
+          {"type": "picture", "image": "/local/home-style/gaming-lounge.jpg", "alt_text": "Open Gaming: Steam, PlayStation and Dota 2", "tap_action": {"action": "navigate", "navigation_path": "/home-dashoard/gaming"}, "hold_action": {"action": "none"}},
+          {"type": "button", "name": "Gaming", "show_icon": false, "show_state": false, "tap_action": {"action": "navigate", "navigation_path": "/home-dashoard/gaming"}, "hold_action": {"action": "none"}}
+        ]
+      }
+    ]
+  },
+  "coffee_header": {
+    "card": {"type": "markdown", "text_only": true, "content": "# Coffee & food\nToday's coffee and a simple bite to eat."},
+    "layout": "responsive"
+  },
+  "gaming_header": {
+    "card": {"type": "markdown", "text_only": true, "content": "# Gaming\nSteam, PlayStation and Dota 2 in one place."},
+    "layout": "responsive"
+  },
+  "gaming_hero": {
+    "type": "grid",
+    "cards": [
+      {"type": "heading", "heading": "The gaming corner", "icon": "mdi:controller"},
+      {"type": "picture", "image": "/local/home-style/gaming-lounge.jpg", "alt_text": "A cozy gaming desk with a controller and softly lit monitor", "tap_action": {"action": "none"}, "hold_action": {"action": "none"}, "grid_options": {"columns": "full"}}
+    ]
+  }
+}

@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sports scores</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #101720; color: #edf3fa; font: 14px/1.4 system-ui, sans-serif; }
+    main { max-width: 800px; margin: auto; padding: 16px; }
+    header, .navigation, .leagues, .team, footer { display: flex; align-items: center; }
+    header { justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    h1 { font-size: 20px; margin: 0; letter-spacing: -.4px; }
+    .eyebrow { margin: 0 0 2px; font-size: 10px; font-weight: 700; letter-spacing: 1.6px; color: #88a1ba; text-transform: uppercase; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    button { min-height: 38px; border: 1px solid #344457; border-radius: 9px; background: #1a2736; color: inherit; padding: 7px 12px; font: inherit; cursor: pointer; }
+    button:hover { background: #283b50; }
+    button:focus-visible, a:focus-visible { outline: 3px solid #8bbcff; outline-offset: 3px; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .leagues { gap: 5px; }
+    .leagues button { padding-inline: 14px; font-size: 12px; font-weight: 750; }
+    .leagues button[aria-pressed="true"] { color: #101720; background: #a9ceff; border-color: #a9ceff; }
+    .navigation { gap: 6px; margin-bottom: 8px; }
+    .arrow { width: 36px; padding-inline: 0; font-size: 20px; }
+    #date { flex: 1; text-align: center; white-space: nowrap; font-size: 13px; font-weight: 650; }
+    #today { font-size: 12px; padding-inline: 9px; }
+    #refresh { padding-inline: 10px; font-size: 18px; }
+    #notice { min-height: 18px; margin: 0 0 10px; font-size: 11px; color: #9db0c6; }
+    #notice.error { color: #ffb4aa; }
+    #games { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); gap: 10px; }
+    article { border: 1px solid #2b3b4c; border-radius: 12px; padding: 11px 13px 12px; background: #172332; }
+    .status { display: flex; align-items: center; gap: 6px; min-height: 17px; color: #a9bbd0; font-size: 11px; font-weight: 650; margin-bottom: 9px; }
+    .live .status { color: #8ce2b2; }
+    .live .status::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: #68d69a; border-radius: 50%; }
+    .team { gap: 9px; min-height: 32px; }
+    .abbreviation { flex: 0 0 40px; color: #a9ceff; font-size: 11px; font-weight: 800; letter-spacing: .3px; }
+    .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .score { min-width: 30px; text-align: right; font-size: 20px; font-weight: 750; font-variant-numeric: tabular-nums; }
+    .empty { margin: 0; padding: 25px 12px; border: 1px dashed #344457; border-radius: 12px; color: #a9bbd0; text-align: center; font-size: 13px; grid-column: 1 / -1; }
+    footer { justify-content: space-between; gap: 12px; margin-top: 12px; color: #88a1ba; font-size: 10px; }
+    a { color: #a9ceff; text-underline-offset: 3px; }
+    @media (max-width: 360px) { main { padding: 12px; } .navigation { gap: 4px; } #date { font-size: 12px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="eyebrow">Around the league</p><h1>Sports</h1></div>
+      <div class="leagues" role="group" aria-label="Choose a league">
+        <button type="button" data-league="nba" aria-pressed="true">NBA</button>
+        <button type="button" data-league="mlb" aria-pressed="false">MLB</button>
+      </div>
+    </header>
+    <nav class="navigation" aria-label="Game date">
+      <button class="arrow" type="button" id="previous" aria-label="Previous day">‹</button>
+      <span id="date"></span>
+      <button class="arrow" type="button" id="next" aria-label="Next day">›</button>
+      <button type="button" id="today">Today</button>
+      <button type="button" id="refresh" aria-label="Refresh scores" title="Refresh scores">↻</button>
+    </nav>
+    <p id="notice" role="status" aria-live="polite">Loading games…</p>
+    <section id="games" aria-label="NBA games" aria-busy="true"></section>
+    <footer><span>Refreshes every minute · Local times</span><a id="source" href="https://www.espn.com/nba/scoreboard" target="_blank" rel="noopener noreferrer">ESPN ↗</a></footer>
+  </main>
+  <script>
+    (() => {
+      const leagues = { nba: 'basketball/nba', mlb: 'baseball/mlb' };
+      const dateKey = date => `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+      const currentRequest = (request, latest) => request === latest;
+
+      function normalizeGame(event) {
+        const competition = event?.competitions?.[0];
+        const competitors = competition?.competitors;
+        if (!Array.isArray(competitors)) return null;
+        const away = competitors.find(team => team?.homeAway === 'away');
+        const home = competitors.find(team => team?.homeAway === 'home');
+        if (!away?.team?.displayName || !home?.team?.displayName) return null;
+        const status = competition.status || event.status || {};
+        const type = status.type || {};
+        const exceptional = /POSTPONED|CANCELLED|CANCELED|SUSPENDED|DELAYED/.test(type.name || '');
+        const unplayed = /POSTPONED|CANCELLED|CANCELED/.test(type.name || '');
+        const started = !unplayed && (type.state === 'in' || type.state === 'post' || type.completed === true);
+        const live = type.state === 'in' && !exceptional;
+        const kickoff = new Date(event.date || competition.date);
+        let label = type.shortDetail || type.detail || type.description || 'Status unavailable';
+        if (live) label = `Live · ${label}`;
+        else if (type.state === 'pre' && !exceptional && !/TBD/.test(type.name || '')) {
+          label = Number.isNaN(kickoff.getTime()) ? 'Time TBD' : kickoff.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        }
+        return {
+          live, label,
+          teams: [away, home].map(competitor => ({
+            abbreviation: competitor.team.abbreviation || '',
+            name: competitor.team.shortDisplayName || competitor.team.displayName,
+            score: started && /^\d+$/.test(String(competitor.score ?? '')) ? String(competitor.score) : ''
+          }))
+        };
+      }
+
+      // Run with ?selftest=1 to check normalization without making network requests.
+      function selfTest() {
+        const assert = (value, message) => { if (!value) throw new Error(message); };
+        const fixture = (state, name, extra = {}) => ({ date: '2026-10-22T00:00:00Z', status: { type: { state, name, shortDetail: '7:13 - 2nd', ...extra } }, competitions: [{ competitors: [
+          { homeAway: 'home', team: { displayName: 'Home', abbreviation: 'HME' }, score: '45' },
+          { homeAway: 'away', team: { displayName: 'Away', abbreviation: 'AWY' }, score: '42' }
+        ] }] });
+        const scheduled = normalizeGame(fixture('pre', 'STATUS_SCHEDULED'));
+        assert(!scheduled.live && scheduled.teams.every(team => team.score === ''), 'Scheduled games must hide zero or placeholder scores');
+        const live = normalizeGame(fixture('in', 'STATUS_IN_PROGRESS'));
+        assert(live.live && live.label === 'Live · 7:13 - 2nd' && live.teams[0].score === '42', 'Live games need a clock, scores, and away/home order');
+        const final = normalizeGame(fixture('post', 'STATUS_FINAL', { shortDetail: 'Final' }));
+        assert(!final.live && final.label === 'Final' && final.teams[1].score === '45', 'Final games must retain scores');
+        const postponed = normalizeGame(fixture('post', 'STATUS_POSTPONED', { shortDetail: 'Postponed' }));
+        assert(!postponed.live && postponed.label === 'Postponed' && postponed.teams.every(team => team.score === ''), 'Postponed games must not look live or final');
+        const delayed = normalizeGame(fixture('in', 'STATUS_DELAYED', { shortDetail: 'Delayed' }));
+        assert(!delayed.live && delayed.label === 'Delayed' && delayed.teams[0].score === '42', 'An interrupted game retains its score and delay status');
+        assert(normalizeGame(null) === null && normalizeGame({ competitions: [{}] }) === null, 'Malformed games must be ignored');
+        assert([].map(normalizeGame).filter(Boolean).length === 0, 'An empty scoreboard must remain empty');
+        assert(dateKey(new Date(2026, 0, 2, 0, 5)) === '20260102', 'Dates must use the browser local day');
+        assert(!currentRequest(1, 2) && currentRequest(2, 2), 'An older request must never replace the selected scoreboard');
+        return 'Sports self-check passed (9 assertions).';
+      }
+
+      const notice = document.querySelector('#notice');
+      if (new URLSearchParams(location.search).has('selftest')) {
+        notice.textContent = selfTest();
+        document.querySelector('#games').setAttribute('aria-busy', 'false');
+        return;
+      }
+
+      const games = document.querySelector('#games');
+      const dateLabel = document.querySelector('#date');
+      const refresh = document.querySelector('#refresh');
+      const source = document.querySelector('#source');
+      let league = 'nba';
+      let day = new Date();
+      let followToday = true;
+      let latestRequest = 0;
+      let activeController;
+
+      function empty(message) {
+        const paragraph = document.createElement('p');
+        paragraph.className = 'empty';
+        paragraph.textContent = message;
+        games.replaceChildren(paragraph);
+      }
+
+      function render(records) {
+        if (!records.length) return empty(`No ${league.toUpperCase()} games scheduled for this day.`);
+        games.replaceChildren(...records.map(game => {
+          const card = document.createElement('article');
+          card.className = game.live ? 'live' : '';
+          const status = document.createElement('div');
+          status.className = 'status';
+          status.textContent = game.label;
+          card.append(status);
+          game.teams.forEach(team => {
+            const row = document.createElement('div');
+            row.className = 'team';
+            for (const [className, content] of [['abbreviation', team.abbreviation], ['name', team.name], ['score', team.score]]) {
+              const span = document.createElement('span');
+              span.className = className;
+              span.textContent = content;
+              row.append(span);
+            }
+            card.append(row);
+          });
+          return card;
+        }));
+      }
+
+      async function load(clear = false) {
+        const request = ++latestRequest;
+        activeController?.abort();
+        const controller = new AbortController();
+        activeController = controller;
+        const timeout = setTimeout(() => controller.abort(), 15000);
+        if (followToday) day = new Date();
+        const selectedDate = dateKey(day);
+        dateLabel.textContent = day.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+        source.href = `https://www.espn.com/${league}/scoreboard/_/date/${selectedDate}`;
+        games.setAttribute('aria-label', `${league.toUpperCase()} games`);
+        games.setAttribute('aria-busy', 'true');
+        refresh.disabled = true;
+        notice.className = '';
+        notice.textContent = 'Refreshing scores…';
+        if (clear) empty('Loading games…');
+        try {
+          const response = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${leagues[league]}/scoreboard?dates=${selectedDate}&limit=100`, { signal: controller.signal, cache: 'no-store', credentials: 'omit' });
+          if (!response.ok) throw new Error('Scoreboard request failed');
+          const payload = await response.json();
+          if (!Array.isArray(payload.events)) throw new Error('Invalid scoreboard');
+          const records = payload.events.map(normalizeGame).filter(Boolean);
+          if (payload.events.length && !records.length) throw new Error('Invalid games');
+          if (!currentRequest(request, latestRequest)) return;
+          render(records);
+          notice.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+        } catch (error) {
+          if (!currentRequest(request, latestRequest)) return;
+          empty('Scores are unavailable. Use ↻ to try again.');
+          notice.className = 'error';
+          notice.textContent = 'Could not reach ESPN · Retrying every minute';
+        } finally {
+          clearTimeout(timeout);
+          if (currentRequest(request, latestRequest)) {
+            games.setAttribute('aria-busy', 'false');
+            refresh.disabled = false;
+          }
+        }
+      }
+
+      document.querySelectorAll('[data-league]').forEach(button => button.addEventListener('click', () => {
+        league = button.dataset.league;
+        document.querySelectorAll('[data-league]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+        load(true);
+      }));
+      const moveDay = offset => {
+        followToday = false;
+        day.setDate(day.getDate() + offset);
+        load(true);
+      };
+      document.querySelector('#previous').addEventListener('click', () => moveDay(-1));
+      document.querySelector('#next').addEventListener('click', () => moveDay(1));
+      document.querySelector('#today').addEventListener('click', () => { followToday = true; load(true); });
+      refresh.addEventListener('click', () => load());
+      setInterval(() => { if (!document.hidden) load(); }, 60000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+      load(true);
+    })();
+  </script>
+</body>
+</html>

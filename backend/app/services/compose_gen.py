@@ -194,6 +194,8 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
             "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
             "networks": ["homelab-network"],
         }
+        if svc.init:
+            service_def["init"] = True
 
         if svc.command:
             service_def["command"] = [render_value(c, ctx, node, svc, alloc, warnings) for c in svc.command]

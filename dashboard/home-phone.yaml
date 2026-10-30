@@ -1,0 +1,43 @@
+- type: grid
+  cards:
+    - type: heading
+      heading: Pixel 10 Pro
+      icon: mdi:cellphone
+    - type: tile
+      entity: sensor.pixel_10_pro_battery_level
+      name: Battery
+    - type: tile
+      entity: sensor.pixel_10_pro_battery_state
+      name: Charging status
+      icon: mdi:battery-charging
+    - type: tile
+      entity: sensor.pixel_10_pro_network_type
+      name: Connection
+      icon: mdi:network
+    - type: tile
+      entity: device_tracker.pixel_10_pro
+      name: GPS location
+      icon: mdi:map-marker
+    - type: markdown
+      content: |-
+        **Last reported address**
+
+        {{ states('sensor.pixel_10_pro_geocoded_location') }}
+
+        Updated {{ relative_time(states.sensor.pixel_10_pro_geocoded_location.last_updated) }} ago.
+      grid_options:
+        columns: full
+    - type: map
+      entities:
+        - entity: device_tracker.pixel_10_pro
+          name: Pixel 10 Pro
+      default_zoom: 15
+      visibility:
+        - condition: state
+          entity: device_tracker.pixel_10_pro
+          state_not:
+            - unknown
+            - unavailable
+      grid_options:
+        columns: full
+        rows: 5

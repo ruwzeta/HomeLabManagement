@@ -128,6 +128,15 @@ def test_arr_stack_routes_through_vpn_gateway():
     assert not any("not routed" in w for w in warnings)
 
 
+def test_seerr_keeps_existing_service_and_config_mount():
+    ctx = _ctx({"jellyseerr": "media"})
+    svc = _services(generate_node_compose(MEDIA, ctx)[0])["jellyseerr"]
+    assert svc["image"] == "ghcr.io/seerr-team/seerr:latest"
+    assert svc["init"] is True
+    assert svc["ports"] == ["5055:5055"]
+    assert "./jellyseerr/config:/app/config:rw" in svc["volumes"]
+
+
 def test_vllm_command_and_ipc():
     ctx = _ctx({"vllm": "gpu"})
     vllm = _services(generate_node_compose(GPU, ctx)[0])["vllm"]

@@ -1,0 +1,12 @@
+# Add this section to the Home view's sections list.
+type: grid
+cards:
+  - type: heading
+    heading: Sports
+    icon: mdi:basketball
+  - type: iframe
+    url: /local/sports.html?v=1
+    aspect_ratio: 130%
+    grid_options:
+      columns: 12
+      rows: 10
