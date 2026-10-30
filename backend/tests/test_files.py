@@ -408,3 +408,46 @@ def test_transfer_reports_missing_sources_and_copies_the_rest(client, local_file
     t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
     assert t["status"] == "done_with_errors" and any("gone.txt" in e for e in t["errors"])
     assert (tmp_path / "b" / "here.txt").exists()
+
+
+def test_keep_both_never_gives_two_sources_one_name(client, local_files, tmp_path):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    (src / "a.txt").write_text("first")
+    (src / "a (copy).txt").write_text("second")
+    (dst / "a.txt").write_text("theirs")
+    body = {"src_node_id": a["id"], "sources": [str(src / "a.txt"), str(src / "a (copy).txt")],
+            "dst_node_id": b["id"], "destination": str(dst), "mode": "move", "on_conflict": "rename"}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done", t
+    assert sorted(p.read_text() for p in dst.iterdir()) == ["first", "second", "theirs"]
+    assert list(src.iterdir()) == []
+
+
+def test_retry_resumes_into_the_renamed_copy(client, local_files, tmp_path, monkeypatch):
+    a, b = add_node(client, "a", "10.0.0.31"), add_node(client, "b", "10.0.0.32")
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.mkdir(); dst.mkdir()
+    make_tree(src)
+    (dst / "proj").mkdir()
+    (dst / "proj" / "README.md").write_text("theirs")
+    real_open, failing = files.LocalFS.open_read, {str(src / "proj" / "README.md")}
+
+    def flaky_open(self, path):
+        if path in failing:
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(self, path)
+
+    monkeypatch.setattr(files.LocalFS, "open_read", flaky_open)
+    body = {"src_node_id": a["id"], "sources": [str(src / "proj")], "dst_node_id": b["id"],
+            "destination": str(dst), "on_conflict": "rename"}
+    t = wait_transfer(client, client.post("/api/files/transfers", json=body).json()["id"])
+    assert t["status"] == "done_with_errors"
+    assert t["targets"] == {str(src / "proj"): "proj (copy)"}
+    failing.clear()
+    again = wait_transfer(client, client.post(f"/api/files/transfers/{t['id']}/retry").json()["id"])
+    assert again["status"] == "done", again
+    assert (dst / "proj (copy)" / "README.md").read_text() == "# proj\n"
+    assert (dst / "proj" / "README.md").read_text() == "theirs"
+    assert not (dst / "proj (copy) (copy)").exists()

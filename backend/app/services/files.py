@@ -1080,6 +1080,7 @@ def start_transfer(req: FileTransferRequest, src_node: Node, dst_node: Node) -> 
         src_node_name=src_node.name, dst_node_id=dst_node.id, dst_node_name=dst_node.name,
         sources=sources, destination=dst_dir, on_conflict=req.on_conflict, label=names, started_at=_now(),
         src_as_root=req.src_as_root, dst_as_root=req.dst_as_root,
+        targets={clean_path(k): v for k, v in req.targets.items() if clean_path(k) in sources},
     )
     active = ActiveTransfer(transfer)
     with _transfers_lock:
@@ -1096,7 +1097,7 @@ def start_transfer(req: FileTransferRequest, src_node: Node, dst_node: Node) -> 
 def retry_request(t: FileTransfer) -> FileTransferRequest:
     """The request that would run a finished transfer again (for its leftovers: done files are skipped)."""
     return FileTransferRequest(src_node_id=t.src_node_id, sources=t.sources, dst_node_id=t.dst_node_id,
-                               destination=t.destination, mode=t.mode,
+                               destination=t.destination, mode=t.mode, targets=dict(t.targets),
                                on_conflict="skip" if t.on_conflict == "rename" else t.on_conflict,
                                src_as_root=t.src_as_root, dst_as_root=t.dst_as_root)
 
@@ -1111,13 +1112,14 @@ def _scan(fs: FileSystem, src: str, rel: str, items: List[_Item], stop: threadin
             _scan(fs, join(src, name), f"{rel}/{name}", items, stop)
 
 
-def _copy_name(fs: FileSystem, directory: str, name: str) -> str:
+def _copy_name(fs: FileSystem, directory: str, name: str, taken: frozenset = frozenset()) -> str:
+    """A free "name (copy)" in the folder, also avoiding names this transfer already gave out."""
     stem, ext = posixpath.splitext(name)
     if name.startswith(".") and not ext:
         stem, ext = name, ""
     for n in range(1, 1000):
         candidate = f"{stem} (copy){ext}" if n == 1 else f"{stem} (copy {n}){ext}"
-        if not fs.exists(join(directory, candidate)):
+        if _fold(candidate) not in taken and not fs.exists(join(directory, candidate)):
             return candidate
     raise FileError("Too many copies already.")
 
@@ -1146,7 +1148,7 @@ def _run_transfer(active: ActiveTransfer, src_node: Node, dst_node: Node, src_ro
         if same and t.mode == "move":
             remaining = []
             for s in t.sources:
-                target = join(t.destination, posixpath.basename(s.rstrip("/")))
+                target = join(t.destination, t.targets.get(s) or posixpath.basename(s.rstrip("/")))
                 if dst_fs.exists(target):
                     remaining.append(s)
                     continue
@@ -1162,12 +1164,15 @@ def _run_transfer(active: ActiveTransfer, src_node: Node, dst_node: Node, src_ro
 
         items: List[_Item] = []
         roots: Dict[str, str] = {}
+        taken: set = set()  # top-level names given out, so two sources never land on one name
         for s in t.sources:
-            name = posixpath.basename(s.rstrip("/"))
+            name = t.targets.get(s) or posixpath.basename(s.rstrip("/"))
             same_folder = same and same_path(parent_of(s) or "/", t.destination)
-            if (same_folder and t.mode == "copy") or (
-                    t.on_conflict == "rename" and dst_fs.exists(join(t.destination, name))):
-                name = _copy_name(dst_fs, t.destination, name)
+            if s not in t.targets and ((same_folder and t.mode == "copy") or _fold(name) in taken or (
+                    t.on_conflict == "rename" and dst_fs.exists(join(t.destination, name)))):
+                name = _copy_name(dst_fs, t.destination, name, frozenset(taken))
+            taken.add(_fold(name))
+            t.targets[s] = name
             before = len(items)
             try:
                 _scan(src_fs, s, name, items, stop)
@@ -1184,15 +1189,15 @@ def _run_transfer(active: ActiveTransfer, src_node: Node, dst_node: Node, src_ro
         t.bytes_total = sum(i.size for i in items)
         t.status = "running"
 
-        copied: set = set()
-        for item in items:
+        copied: set = set()  # indexes into items
+        for index, item in enumerate(items):
             if stop.is_set():
                 raise InterruptedError("Cancelled")
             dst = _dst_path(t.destination, item.rel)
             t.current = item.rel
             try:
                 if _copy_item(src_fs, dst_fs, item, dst, t, stop):
-                    copied.add(item.rel)
+                    copied.add(index)
             except InterruptedError:
                 raise
             except (OSError, FileError) as e:
@@ -1228,10 +1233,11 @@ def _remove_moved(fs: FileSystem, items: List[_Item], copied: set, roots: Dict[s
             kept.add(rel)
             rel = rel.rpartition("/")[0]
 
-    for item in reversed(items):
+    for index in range(len(items) - 1, -1, -1):
+        item = items[index]
         if stop.is_set():
             raise InterruptedError("Cancelled")
-        if item.rel in kept or item.rel not in copied:
+        if item.rel in kept or index not in copied:
             keep(item.rel)
             continue
         try:

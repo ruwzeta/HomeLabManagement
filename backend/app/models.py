@@ -1205,6 +1205,16 @@ class FileTransferRequest(BaseModel):
     on_conflict: Literal["skip", "overwrite", "rename"] = "skip"
     src_as_root: bool = False
     dst_as_root: bool = False
+    # Name to give a source in the destination (a retry reuses the "(copy)" names first chosen).
+    targets: dict[str, str] = {}
+
+    @field_validator("targets")
+    @classmethod
+    def _plain_names(cls, v: dict[str, str]) -> dict[str, str]:
+        for name in v.values():
+            if not name or name in (".", "..") or "/" in name or "\x00" in name:
+                raise ValueError(f"Invalid target name: {name!r}")
+        return v
 
 
 class FileTransfer(BaseModel):
@@ -1230,3 +1240,4 @@ class FileTransfer(BaseModel):
     finished_at: Optional[str] = None
     src_as_root: bool = False
     dst_as_root: bool = False
+    targets: dict[str, str] = {}
