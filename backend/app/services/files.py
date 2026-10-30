@@ -45,6 +45,18 @@ CHUNK = 1 << 20
 PREVIEW_BYTES = 512 * 1024
 PART_SUFFIX = ".homeorch-part"
 
+# Windows marks these hidden or system, but SFTP can't report that attribute, so they're
+# treated like Linux dotfiles: shown only with "Show hidden".
+WINDOWS_HIDDEN = {n.lower() for n in (
+    "$Recycle.Bin", "$WinREAgent", "$SysReset", "$Windows.~BT", "$Windows.~WS", "Config.Msi", "Recovery",
+    "System Volume Information", "Documents and Settings", "pagefile.sys", "hiberfil.sys", "swapfile.sys",
+    "DumpStack.log", "DumpStack.log.tmp", "desktop.ini", "thumbs.db", "Application Data", "Cookies",
+    "Local Settings", "My Documents", "NetHood", "PrintHood", "Recent", "SendTo", "Start Menu", "Templates",
+    "My Music", "My Pictures", "My Videos", "AppData", "ProgramData", "IntelGraphicsProfiles",
+)}
+WINDOWS_BAD_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
+WINDOWS_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.IGNORECASE)
+
 
 class FileError(Exception):
     def __init__(self, detail: str, status_code: int = 400):
@@ -95,9 +107,41 @@ def parent_of(path: str) -> Optional[str]:
     return parent
 
 
+def _fold(path: str) -> str:
+    """Windows paths compare case-insensitively."""
+    return path.lower() if DRIVE_RE.match(path) else path
+
+
+def same_path(a: str, b: str) -> bool:
+    return _fold(a.rstrip("/") or "/") == _fold(b.rstrip("/") or "/")
+
+
 def is_inside(path: str, ancestor: str) -> bool:
-    ancestor = ancestor.rstrip("/") + "/"
-    return (path.rstrip("/") + "/").startswith(ancestor)
+    ancestor = _fold(ancestor.rstrip("/") + "/")
+    return _fold(path.rstrip("/") + "/").startswith(ancestor)
+
+
+def is_hidden(name: str, windows: bool) -> bool:
+    return name.startswith(".") or (windows and (name.lower() in WINDOWS_HIDDEN or name.lower().startswith("ntuser.")))
+
+
+def windows_name_problem(name: str) -> Optional[str]:
+    """Why Windows would refuse this file name, or None."""
+    if WINDOWS_BAD_CHARS.search(name):
+        return 'contains a character Windows doesn\'t allow (< > : " \\ | ? *)'
+    if name.endswith((" ", ".")):
+        return "ends with a space or dot, which Windows doesn't allow"
+    if WINDOWS_RESERVED.match(name):
+        return "is a reserved name on Windows"
+    return None
+
+
+def check_name(fs: "FileSystem", path: str) -> None:
+    name = posixpath.basename(path.rstrip("/"))
+    if fs.windows and name:
+        problem = windows_name_problem(name)
+        if problem:
+            raise FileError(f"\"{name}\" {problem}.")
 
 
 def _mode_string(mode: Optional[int]) -> Optional[str]:
@@ -332,6 +376,10 @@ class SFTPFS(FileSystem):
     def normalize(self, path: str) -> str:
         if path == "/" or path == ".":
             return "/" if path == "/" else self._home
+        if path == "~" or path.startswith("~/"):
+            path = path[2:] or "."  # relative to home, like a shell (and LocalFS) would read it
+            if path == ".":
+                return self._home
         if not path.startswith("/"):
             path = self._home.rstrip("/") + "/" + path
         resolved = self.sftp.normalize(path)
@@ -703,7 +751,7 @@ def _entry(fs: FileSystem, directory: str, name: str, st: Stat) -> FileEntry:
             target_kind = "broken"
     return FileEntry(name=name, path=path, kind=kind, size=size if kind != "dir" else None,
                      modified=_iso(mtime), mode=_mode_string(st.mode) if not fs.windows else None,
-                     target_kind=target_kind)
+                     target_kind=target_kind, hidden=is_hidden(name, fs.windows))
 
 
 def list_dir(node: Node, path: str, as_root: bool = False) -> dict:
@@ -735,6 +783,7 @@ def preview(node: Node, path: str, as_root: bool = False) -> dict:
 def make_dir(node: Node, path: str, as_root: bool = False) -> str:
     path = clean_path(path)
     with Session(node, as_root) as fs:
+        check_name(fs, path)
         fs.mkdir(path)
     logger.info("Files: created folder %s on %s", path, node.name)
     return path
@@ -755,7 +804,8 @@ def make_dirs(fs: FileSystem, path: str) -> None:
 def rename(node: Node, src: str, dst: str, as_root: bool = False) -> str:
     src, dst = clean_path(src), clean_path(dst)
     with Session(node, as_root) as fs:
-        if fs.exists(dst):
+        check_name(fs, dst)
+        if not same_path(src, dst) and fs.exists(dst):
             raise FileExistsError(errno.EEXIST, "Something with that name already exists", dst)
         fs.rename(src, dst)
     logger.info("Files: renamed %s to %s on %s", src, dst, node.name)
@@ -906,6 +956,7 @@ def begin_upload(node: Node, path: str, overwrite: bool, mkdirs: bool, as_root: 
     join(parent, name)  # validates the name
     fs = acquire(node, as_root)
     try:
+        check_name(fs, path)
         previous = None
         try:
             previous = fs.stat(path)
@@ -1019,7 +1070,7 @@ def start_transfer(req: FileTransferRequest, src_node: Node, dst_node: Node) -> 
             raise FileError(f"Can't copy {s} itself; open it and pick what to copy.")
         if same_node and is_inside(dst_dir, s):
             raise FileError(f"Can't {req.mode} {s} into itself.")
-        if same_node and req.mode == "move" and parent_of(s) == dst_dir:
+        if same_node and req.mode == "move" and same_path(parent_of(s) or "/", dst_dir):
             raise FileError(f"{posixpath.basename(s)} is already in that folder.")
     names = ", ".join(posixpath.basename(s.rstrip("/")) for s in sources[:3])
     if len(sources) > 3:
@@ -1028,6 +1079,7 @@ def start_transfer(req: FileTransferRequest, src_node: Node, dst_node: Node) -> 
         id=uuid.uuid4().hex[:12], mode=req.mode, status="scanning", src_node_id=src_node.id,
         src_node_name=src_node.name, dst_node_id=dst_node.id, dst_node_name=dst_node.name,
         sources=sources, destination=dst_dir, on_conflict=req.on_conflict, label=names, started_at=_now(),
+        src_as_root=req.src_as_root, dst_as_root=req.dst_as_root,
     )
     active = ActiveTransfer(transfer)
     with _transfers_lock:
@@ -1039,6 +1091,14 @@ def start_transfer(req: FileTransferRequest, src_node: Node, dst_node: Node) -> 
     threading.Thread(target=_run_transfer, args=(active, src_node, dst_node, req.src_as_root, req.dst_as_root),
                      daemon=True, name=f"files-transfer-{transfer.id}").start()
     return transfer.model_copy()
+
+
+def retry_request(t: FileTransfer) -> FileTransferRequest:
+    """The request that would run a finished transfer again (for its leftovers: done files are skipped)."""
+    return FileTransferRequest(src_node_id=t.src_node_id, sources=t.sources, dst_node_id=t.dst_node_id,
+                               destination=t.destination, mode=t.mode,
+                               on_conflict="skip" if t.on_conflict == "rename" else t.on_conflict,
+                               src_as_root=t.src_as_root, dst_as_root=t.dst_as_root)
 
 
 def _scan(fs: FileSystem, src: str, rel: str, items: List[_Item], stop: threading.Event) -> None:
@@ -1101,41 +1161,46 @@ def _run_transfer(active: ActiveTransfer, src_node: Node, dst_node: Node, src_ro
             t.sources = remaining
 
         items: List[_Item] = []
+        roots: Dict[str, str] = {}
         for s in t.sources:
             name = posixpath.basename(s.rstrip("/"))
-            if same and t.mode == "copy" and parent_of(s) == t.destination:
+            same_folder = same and same_path(parent_of(s) or "/", t.destination)
+            if (same_folder and t.mode == "copy") or (
+                    t.on_conflict == "rename" and dst_fs.exists(join(t.destination, name))):
                 name = _copy_name(dst_fs, t.destination, name)
-            _scan(src_fs, s, name, items, stop)
+            before = len(items)
+            try:
+                _scan(src_fs, s, name, items, stop)
+            except InterruptedError:
+                raise
+            except OSError as e:
+                del items[before:]  # all of a source or none of it
+                _error(t, f"{s}: {_reason(e)}")
+                continue
+            roots[name] = s
+        if not items:
+            raise FileError("Nothing was copied.")
         t.files_total = sum(1 for i in items if i.kind != "dir")
         t.bytes_total = sum(i.size for i in items)
         t.status = "running"
 
-        failed_roots: set = set()
+        copied: set = set()
         for item in items:
             if stop.is_set():
                 raise InterruptedError("Cancelled")
             dst = _dst_path(t.destination, item.rel)
             t.current = item.rel
             try:
-                _copy_item(src_fs, dst_fs, item, dst, t, stop)
+                if _copy_item(src_fs, dst_fs, item, dst, t, stop):
+                    copied.add(item.rel)
             except InterruptedError:
                 raise
             except (OSError, FileError) as e:
-                failed_roots.add(item.rel.split("/")[0])
                 _error(t, f"{item.rel}: {_reason(e)}")
         t.current = None
 
         if t.mode == "move":
-            for s in t.sources:
-                if posixpath.basename(s.rstrip("/")) in failed_roots:
-                    _error(t, f"Kept {s} because parts of it weren't copied.")
-                    continue
-                try:
-                    remove_tree(src_fs, s, stop)
-                except InterruptedError:
-                    raise
-                except OSError as e:
-                    _error(t, f"Copied, but couldn't remove {s}: {_reason(e)}")
+            _remove_moved(src_fs, items, copied, roots, t, stop)
         t.status = "done_with_errors" if t.errors else "done"
     except InterruptedError:
         t.status = "cancelled"
@@ -1150,6 +1215,36 @@ def _run_transfer(active: ActiveTransfer, src_node: Node, dst_node: Node, src_ro
             fs.close()
         logger.info("Files: %s %s from %s to %s:%s -> %s", t.mode, t.label, t.src_node_name,
                     t.dst_node_name, t.destination, t.status)
+
+
+def _remove_moved(fs: FileSystem, items: List[_Item], copied: set, roots: Dict[str, str], t: FileTransfer,
+                  stop: threading.Event) -> None:
+    """Deletes what a move copied, deepest first. Anything skipped or not copied stays,
+    and so do the folders holding it."""
+    kept: set = set()  # rels left behind, with every folder above them
+
+    def keep(rel: str) -> None:
+        while rel and rel not in kept:
+            kept.add(rel)
+            rel = rel.rpartition("/")[0]
+
+    for item in reversed(items):
+        if stop.is_set():
+            raise InterruptedError("Cancelled")
+        if item.rel in kept or item.rel not in copied:
+            keep(item.rel)
+            continue
+        try:
+            if item.kind == "dir":
+                fs.rmdir(item.src)
+            else:
+                fs.remove(item.src)
+        except OSError as e:
+            keep(item.rel)
+            _error(t, f"Copied, but couldn't remove {item.src}: {_reason(e)}")
+    for name, src in roots.items():
+        if name in kept:
+            _error(t, f"Kept {src} on {t.src_node_name}: parts of it were skipped or not copied.")
 
 
 def _error(t: FileTransfer, message: str) -> None:
@@ -1170,30 +1265,38 @@ def _reason(e: Exception) -> str:
 
 
 def _copy_item(src_fs: FileSystem, dst_fs: FileSystem, item: _Item, dst: str, t: FileTransfer,
-               stop: threading.Event) -> None:
+               stop: threading.Event) -> bool:
+    """Copies one scanned item. Returns False when it was skipped."""
+    if dst_fs.windows:
+        problem = windows_name_problem(posixpath.basename(item.rel))
+        if problem:
+            if item.kind != "dir":
+                t.files_done += 1
+                t.bytes_done += item.size
+            raise FileError(f"the name {problem}")
     if item.kind == "dir":
         try:
             dst_fs.mkdir(dst)
         except FileExistsError:
             if dst_fs.stat(dst).kind != "dir":
                 raise FileError("a file with that name is in the way")
-        return
+        return True
     if item.kind == "link":
         t.files_done += 1
         if dst_fs.windows or src_fs.windows:
             t.skipped += 1
-            return
+            return False
         if dst_fs.exists(dst):
             if t.on_conflict == "skip":
                 t.skipped += 1
-                return
+                return False
             dst_fs.remove(dst)
         dst_fs.symlink(src_fs.readlink(item.src), dst)
-        return
+        return True
     if item.kind != "file":
         t.files_done += 1
         t.skipped += 1
-        return
+        return False
 
     existing: Optional[Stat] = None
     try:
@@ -1203,11 +1306,11 @@ def _copy_item(src_fs: FileSystem, dst_fs: FileSystem, item: _Item, dst: str, t:
     if existing is not None:
         if existing.kind == "dir":
             raise FileError("a folder with that name is in the way")
-        if t.on_conflict == "skip":
+        if t.on_conflict != "overwrite":
             t.files_done += 1
             t.skipped += 1
             t.bytes_done += item.size
-            return
+            return False
 
     part = join(parent_of(dst) or "/", f".{posixpath.basename(dst)}{PART_SUFFIX}")
     done = 0
@@ -1235,3 +1338,4 @@ def _copy_item(src_fs: FileSystem, dst_fs: FileSystem, item: _Item, dst: str, t:
         raise
     t.bytes_done += item.size - done  # the file may have changed size since the scan
     t.files_done += 1
+    return True

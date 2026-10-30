@@ -1076,6 +1076,7 @@ export interface FileEntry {
   modified: string | null;
   mode: string | null;
   target_kind: 'dir' | 'file' | 'link' | 'other' | 'broken' | null;
+  hidden: boolean;
 }
 
 export interface FileListing {
@@ -1093,6 +1094,8 @@ export interface FilePreview {
   text: string;
 }
 
+export type FileConflictMode = 'skip' | 'overwrite' | 'rename';
+
 export type FileTransferStatus = 'scanning' | 'running' | 'done' | 'done_with_errors' | 'failed' | 'cancelled';
 
 export interface FileTransferRequest {
@@ -1101,7 +1104,7 @@ export interface FileTransferRequest {
   dst_node_id: string;
   destination: string;
   mode: 'copy' | 'move';
-  on_conflict: 'skip' | 'overwrite';
+  on_conflict: FileConflictMode;
   src_as_root: boolean;
   dst_as_root: boolean;
 }
@@ -1116,7 +1119,7 @@ export interface FileTransfer {
   dst_node_name: string;
   sources: string[];
   destination: string;
-  on_conflict: 'skip' | 'overwrite';
+  on_conflict: FileConflictMode;
   label: string;
   files_total: number;
   files_done: number;
@@ -1127,4 +1130,6 @@ export interface FileTransfer {
   errors: string[];
   started_at: string;
   finished_at: string | null;
+  src_as_root: boolean;
+  dst_as_root: boolean;
 }

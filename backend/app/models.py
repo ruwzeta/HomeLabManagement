@@ -1157,6 +1157,8 @@ class FileEntry(BaseModel):
     mode: Optional[str] = None
     # For links: what they point at ("broken" when the target is missing).
     target_kind: Optional[Literal["dir", "file", "link", "other", "broken"]] = None
+    # Dotfiles, and on Windows the usual hidden/system names (SFTP can't report the attribute).
+    hidden: bool = False
 
 
 class FileListing(BaseModel):
@@ -1200,7 +1202,7 @@ class FileTransferRequest(BaseModel):
     dst_node_id: str
     destination: str = Field(min_length=1, max_length=4096)
     mode: Literal["copy", "move"] = "copy"
-    on_conflict: Literal["skip", "overwrite"] = "skip"
+    on_conflict: Literal["skip", "overwrite", "rename"] = "skip"
     src_as_root: bool = False
     dst_as_root: bool = False
 
@@ -1215,7 +1217,7 @@ class FileTransfer(BaseModel):
     dst_node_name: str
     sources: list[str]
     destination: str
-    on_conflict: Literal["skip", "overwrite"]
+    on_conflict: Literal["skip", "overwrite", "rename"]
     label: str = ""
     files_total: int = 0
     files_done: int = 0
@@ -1226,3 +1228,5 @@ class FileTransfer(BaseModel):
     errors: list[str] = []
     started_at: str
     finished_at: Optional[str] = None
+    src_as_root: bool = False
+    dst_as_root: bool = False
