@@ -1132,4 +1132,6 @@ export interface FileTransfer {
   finished_at: string | null;
   src_as_root: boolean;
   dst_as_root: boolean;
+  /** Name each source gets in the destination ("Keep both" may have renamed it). */
+  targets: Record<string, string>;
 }
