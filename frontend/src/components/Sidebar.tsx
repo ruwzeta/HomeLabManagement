@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
   SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight, ScrollText,
-  BarChart3, BookOpen, Archive,
+  BarChart3, BookOpen, Archive, FolderTree,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -90,6 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         { tab: 'nodes', label: 'Nodes', icon: HardDrive, count: totalNodes },
         { tab: 'containers', label: 'Containers', icon: Container },
+        { tab: 'files', label: 'Files', icon: FolderTree },
         { tab: 'devservers', label: 'Dev Servers', icon: SquareTerminal },
         {
           tab: 'updates',

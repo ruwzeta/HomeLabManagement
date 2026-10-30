@@ -14,7 +14,7 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    backups, deploy, devservers, docs, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    backups, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
 )
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
@@ -155,6 +155,7 @@ app.include_router(ml.router)
 app.include_router(insights.router)
 app.include_router(docs.router)
 app.include_router(backups.router)
+app.include_router(files.router)
 
 
 @app.get("/api/health")

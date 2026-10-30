@@ -30,7 +30,7 @@ export interface Node {
   id: string;
   name: string;
   hostname: string;
-  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'debian' | 'fedora' | 'arch' | 'other';
+  os_type: 'ubuntu' | 'pop_os' | 'windows_wsl' | 'windows' | 'debian' | 'fedora' | 'arch' | 'other';
   connection_type: 'ssh' | 'local';
   cpu_cores: number;
   ram_gb: number;
@@ -1049,4 +1049,82 @@ export interface StartedBackupRun {
   run_id: string;
   node_id: string;
   kind: BackupRunKind;
+}
+
+// Files
+
+export interface FileRoot {
+  label: string;
+  path: string;
+}
+
+export type FileRootAccess = 'root' | 'ready' | 'setup' | 'windows' | 'unsupported';
+
+export interface FileNodeInfo {
+  node_id: string;
+  home: string;
+  windows: boolean;
+  roots: FileRoot[];
+  root_access: FileRootAccess;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file' | 'link' | 'other';
+  size: number | null;
+  modified: string | null;
+  mode: string | null;
+  target_kind: 'dir' | 'file' | 'link' | 'other' | 'broken' | null;
+}
+
+export interface FileListing {
+  path: string;
+  parent: string | null;
+  windows: boolean;
+  entries: FileEntry[];
+}
+
+export interface FilePreview {
+  path: string;
+  size: number;
+  truncated: boolean;
+  binary: boolean;
+  text: string;
+}
+
+export type FileTransferStatus = 'scanning' | 'running' | 'done' | 'done_with_errors' | 'failed' | 'cancelled';
+
+export interface FileTransferRequest {
+  src_node_id: string;
+  sources: string[];
+  dst_node_id: string;
+  destination: string;
+  mode: 'copy' | 'move';
+  on_conflict: 'skip' | 'overwrite';
+  src_as_root: boolean;
+  dst_as_root: boolean;
+}
+
+export interface FileTransfer {
+  id: string;
+  mode: 'copy' | 'move';
+  status: FileTransferStatus;
+  src_node_id: string;
+  src_node_name: string;
+  dst_node_id: string;
+  dst_node_name: string;
+  sources: string[];
+  destination: string;
+  on_conflict: 'skip' | 'overwrite';
+  label: string;
+  files_total: number;
+  files_done: number;
+  skipped: number;
+  bytes_total: number;
+  bytes_done: number;
+  current: string | null;
+  errors: string[];
+  started_at: string;
+  finished_at: string | null;
 }

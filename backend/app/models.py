@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-OsType = Literal["ubuntu", "pop_os", "windows_wsl", "debian", "fedora", "arch", "other"]
+OsType = Literal["ubuntu", "pop_os", "windows_wsl", "windows", "debian", "fedora", "arch", "other"]
 GpuVendor = Literal["none", "nvidia", "intel", "amd"]
 LLMApiKind = Literal["ollama", "openai", "llamacpp"]
 ServiceCategory = Literal[
@@ -1126,3 +1126,102 @@ class RestoreRequest(BaseModel):
     target_path: str = Field(default="", pattern=r"^((/|\./)[^:\x00\n]*)?$")  # folder mode
     # Only this path from the snapshot (as listed in the snapshot, e.g. /hostfs/srv/data/photos).
     include: str = Field(default="", max_length=500, pattern=r"^(/[^\x00\n]*)?$")
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+class FileRoot(BaseModel):
+    label: str
+    path: str
+
+
+class FileNodeInfo(BaseModel):
+    node_id: str
+    home: str
+    windows: bool = False
+    roots: list[FileRoot] = []
+    # root: already root; ready: root sessions work; setup: needs "Enable root access";
+    # windows: n/a (admins have full access); unsupported: no sftp-server / local node.
+    root_access: Literal["root", "ready", "setup", "windows", "unsupported"] = "unsupported"
+
+
+class FileEntry(BaseModel):
+    name: str
+    path: str
+    kind: Literal["dir", "file", "link", "other"]
+    size: Optional[int] = None
+    modified: Optional[str] = None
+    mode: Optional[str] = None
+    # For links: what they point at ("broken" when the target is missing).
+    target_kind: Optional[Literal["dir", "file", "link", "other", "broken"]] = None
+
+
+class FileListing(BaseModel):
+    path: str
+    parent: Optional[str] = None
+    windows: bool = False
+    entries: list[FileEntry] = []
+
+
+class FilePreview(BaseModel):
+    path: str
+    size: int
+    truncated: bool
+    binary: bool
+    text: str
+
+
+class FilePathRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    as_root: bool = False
+
+
+class FileRenameRequest(BaseModel):
+    source: str = Field(min_length=1, max_length=4096)
+    destination: str = Field(min_length=1, max_length=4096)
+    as_root: bool = False
+
+
+class FileDeleteRequest(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=500)
+    as_root: bool = False
+
+
+class FileRootAccessRequest(BaseModel):
+    sudo_password: Optional[str] = None
+
+
+class FileTransferRequest(BaseModel):
+    src_node_id: str
+    sources: list[str] = Field(min_length=1, max_length=500)
+    dst_node_id: str
+    destination: str = Field(min_length=1, max_length=4096)
+    mode: Literal["copy", "move"] = "copy"
+    on_conflict: Literal["skip", "overwrite"] = "skip"
+    src_as_root: bool = False
+    dst_as_root: bool = False
+
+
+class FileTransfer(BaseModel):
+    id: str
+    mode: Literal["copy", "move"]
+    status: Literal["scanning", "running", "done", "done_with_errors", "failed", "cancelled"]
+    src_node_id: str
+    src_node_name: str
+    dst_node_id: str
+    dst_node_name: str
+    sources: list[str]
+    destination: str
+    on_conflict: Literal["skip", "overwrite"]
+    label: str = ""
+    files_total: int = 0
+    files_done: int = 0
+    skipped: int = 0
+    bytes_total: int = 0
+    bytes_done: int = 0
+    current: Optional[str] = None
+    errors: list[str] = []
+    started_at: str
+    finished_at: Optional[str] = None
