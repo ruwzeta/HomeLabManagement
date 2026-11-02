@@ -263,16 +263,16 @@ def test_cloud_model_stores_key_as_secret_and_needs_redeploy(client, fake_execut
     first = client.put("/api/agents/pi-agent/cloud-model", json=body)
     assert first.status_code == 400 and "API key" in first.json()["detail"]
 
-    res = client.put("/api/agents/pi-agent/cloud-model", json={**body, "api_key": "sk-ant-secret123"})
+    res = client.put("/api/agents/pi-agent/cloud-model", json={**body, "api_key": "not-a-real-key"})
     assert res.status_code == 200 and res.json()["redeploy_node_id"] == "node-local"
     alloc = next(a for a in client.get("/api/services/allocations").json() if a["service_id"] == "pi-agent")
     assert alloc["env_overrides"]["ANTHROPIC_API_KEY"] == "{{secret:agent_anthropic_api_key}}"
     write = next(c for c in fake.commands if "base64 -d" in c)
-    assert "sk-ant-secret123" not in write  # Pi gets the key from the environment, not a file
+    assert "not-a-real-key" not in write  # Pi gets the key from the environment, not a file
 
     preview = client.get("/api/deploy/preview/node-local").json()
     assert "ANTHROPIC_API_KEY=${SECRET_AGENT_ANTHROPIC_API_KEY}" in preview["compose_yaml"]
-    assert "SECRET_AGENT_ANTHROPIC_API_KEY=sk-ant-secret123" in preview["env_content"]
+    assert "SECRET_AGENT_ANTHROPIC_API_KEY=not-a-real-key" in preview["env_content"]
 
     # Same provider, key kept: only the model changes, no redeploy.
     again = client.put("/api/agents/pi-agent/cloud-model", json={**body, "model": "claude-opus-4-1"})
@@ -284,11 +284,11 @@ def test_hermes_cloud_model_custom_provider_gets_key_in_config(client, fake_exec
     _place(client, "hermes-agent")
     fake = fake_executor([(r"cat /opt/data/config.yaml", ex.CommandResult(0, "model: ''\n", ""))])
     res = client.put("/api/agents/hermes-agent/cloud-model",
-                     json={"provider": "openai", "model": "gpt-5", "api_key": "sk-openai-1"})
+                     json={"provider": "openai", "model": "gpt-5", "api_key": "also-not-a-real-key"})
     assert res.status_code == 200
     import base64, re, shlex
     write = next(c for c in fake.commands if "base64 -d" in c)
     blobs = re.findall(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", shlex.split(write)[-1])
     cfg = yaml.safe_load(base64.b64decode(blobs[0]).decode())
-    assert cfg["model"]["provider"] == "custom" and cfg["model"]["api_key"] == "sk-openai-1"
+    assert cfg["model"]["provider"] == "custom" and cfg["model"]["api_key"] == "also-not-a-real-key"
     assert cfg["model"]["base_url"] == "https://api.openai.com/v1"
