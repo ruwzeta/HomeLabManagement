@@ -68,12 +68,13 @@ CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def cloud_secret_name(provider: str) -> str:
-    return f"agent_{provider}_api_key"
+def cloud_secret_name(service_id: str, provider: str) -> str:
+    """Each agent keeps its own key, so replacing one never leaves the other with a stale copy."""
+    return f"{service_id.replace('-', '_')}_{provider}_api_key"
 
 
-def cloud_env_value(provider: str) -> str:
-    return "{{secret:" + cloud_secret_name(provider) + "}}"
+def cloud_env_value(service_id: str, provider: str) -> str:
+    return "{{secret:" + cloud_secret_name(service_id, provider) + "}}"
 
 
 class AgentError(Exception):
@@ -362,11 +363,12 @@ def set_model(node: Node, service_id: str, base_url: str, model: str) -> str:
         return f"Hermes now uses {model} at {base_url}. It restarted to pick it up."
 
 
-def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_key: str) -> None:
+def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_key: str) -> bool:
     """Writes the agent's model config for a cloud provider (blocking).
 
     The key itself reaches the container as an environment variable on the next deploy;
     only Hermes' custom provider (OpenAI, Gemini) also needs it in config.yaml.
+    Returns True when the running container already has this key in its environment.
     """
     spec = CLOUD_PROVIDERS[provider]
     kind = AGENTS[service_id]
@@ -395,6 +397,9 @@ def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_
         result = executor.run(_write_files_script(service_id, files), timeout=30)
         if not result.ok:
             raise AgentError(f"Could not write the agent's config: {(result.stderr or result.stdout).strip()}")
+        # Ask the container itself, so a deploy that failed earlier is retried rather than assumed.
+        env = executor.run(f"docker exec {name} printenv {spec['env']}", timeout=30)
+        return env.ok and env.stdout.strip() == api_key
 
 
 # ---------------------------------------------------------------------------

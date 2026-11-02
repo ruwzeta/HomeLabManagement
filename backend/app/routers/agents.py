@@ -25,7 +25,9 @@ async def agent_status(service_id: str):
     status = await asyncio.to_thread(agents.read_status, node, service_id)
     if info.kind == "hermes":
         status = await agents.hermes_health(info, status)
-    status.cloud_keys = [p for p in agents.CLOUD_PROVIDERS if await secret_exists(agents.cloud_secret_name(p))]
+    status.cloud_keys = [
+        p for p in agents.CLOUD_PROVIDERS if await secret_exists(agents.cloud_secret_name(service_id, p))
+    ]
     return status
 
 
@@ -50,7 +52,7 @@ async def set_agent_cloud_model(service_id: str, payload: AgentCloudModelRequest
     ctx = await build_render_context()
     info, node = agents.placed_agent(ctx, service_id)
     spec = agents.CLOUD_PROVIDERS[payload.provider]
-    secret = agents.cloud_secret_name(payload.provider)
+    secret = agents.cloud_secret_name(service_id, payload.provider)
     if payload.api_key:
         await set_secret(secret, payload.api_key)
     elif not await secret_exists(secret):
@@ -58,13 +60,15 @@ async def set_agent_cloud_model(service_id: str, payload: AgentCloudModelRequest
     key = payload.api_key or (await get_or_create_secrets([secret]))[secret]
 
     alloc = ctx.active_allocations[service_id]
-    value = agents.cloud_env_value(payload.provider)
-    redeploy = bool(payload.api_key) or alloc.env_overrides.get(spec["env"]) != value
+    value = agents.cloud_env_value(service_id, payload.provider)
     if alloc.env_overrides.get(spec["env"]) != value:
         alloc.env_overrides[spec["env"]] = value
         await save_allocation(alloc)
 
-    await asyncio.to_thread(agents.set_cloud_model, node, service_id, payload.provider, payload.model, key)
+    in_container = await asyncio.to_thread(
+        agents.set_cloud_model, node, service_id, payload.provider, payload.model, key
+    )
+    redeploy = not in_container
     if redeploy:
         message = f"{info.name} will use {spec['label']} {payload.model} once {node.name} is redeployed."
     else:

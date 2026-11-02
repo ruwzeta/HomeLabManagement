@@ -262,7 +262,12 @@ def test_hermes_status_chat_and_dashboard_login(client, fake_executor, fake_herm
 
 def test_cloud_model_stores_key_as_secret_and_needs_redeploy(client, fake_executor):
     _place(client, "pi-agent")
-    fake = fake_executor([(r"cat /root/.pi/agent/settings.json", ex.CommandResult(0, '{"theme": "dark"}', ""))])
+    container_env = {"key": ""}
+    fake = fake_executor([
+        (r"cat /root/.pi/agent/settings.json", ex.CommandResult(0, '{"theme": "dark"}', "")),
+        (r"printenv ANTHROPIC_API_KEY", lambda _: ex.CommandResult(0 if container_env["key"] else 1,
+                                                                   container_env["key"], "")),
+    ])
     body = {"provider": "anthropic", "model": "claude-sonnet-4-5"}
     first = client.put("/api/agents/pi-agent/cloud-model", json=body)
     assert first.status_code == 400 and "API key" in first.json()["detail"]
@@ -270,15 +275,20 @@ def test_cloud_model_stores_key_as_secret_and_needs_redeploy(client, fake_execut
     res = client.put("/api/agents/pi-agent/cloud-model", json={**body, "api_key": "not-a-real-key"})
     assert res.status_code == 200 and res.json()["redeploy_node_id"] == "node-local"
     alloc = next(a for a in client.get("/api/services/allocations").json() if a["service_id"] == "pi-agent")
-    assert alloc["env_overrides"]["ANTHROPIC_API_KEY"] == "{{secret:agent_anthropic_api_key}}"
+    assert alloc["env_overrides"]["ANTHROPIC_API_KEY"] == "{{secret:pi_agent_anthropic_api_key}}"
     write = next(c for c in fake.commands if "base64 -d" in c)
     assert "not-a-real-key" not in write  # Pi gets the key from the environment, not a file
 
     preview = client.get("/api/deploy/preview/node-local").json()
-    assert "ANTHROPIC_API_KEY=${SECRET_AGENT_ANTHROPIC_API_KEY}" in preview["compose_yaml"]
-    assert "SECRET_AGENT_ANTHROPIC_API_KEY=not-a-real-key" in preview["env_content"]
+    assert "ANTHROPIC_API_KEY=${SECRET_PI_AGENT_ANTHROPIC_API_KEY}" in preview["compose_yaml"]
+    assert "SECRET_PI_AGENT_ANTHROPIC_API_KEY=not-a-real-key" in preview["env_content"]
 
-    # Same provider, key kept: only the model changes, no redeploy.
+    # Saving again before the container got the key (e.g. the deploy failed) still asks for a redeploy.
+    retry = client.put("/api/agents/pi-agent/cloud-model", json=body)
+    assert retry.status_code == 200 and retry.json()["redeploy_node_id"] == "node-local"
+
+    # Once the container has the key, changing only the model needs no redeploy.
+    container_env["key"] = "not-a-real-key"
     again = client.put("/api/agents/pi-agent/cloud-model", json={**body, "model": "claude-opus-4-1"})
     assert again.status_code == 200 and again.json()["redeploy_node_id"] is None
     assert client.put("/api/agents/pi-agent/cloud-model", json={**body, "provider": "nope"}).status_code == 422
