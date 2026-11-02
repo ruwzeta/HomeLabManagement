@@ -1135,3 +1135,42 @@ export interface FileTransfer {
   /** Name each source gets in the destination ("Keep both" may have renamed it). */
   targets: Record<string, string>;
 }
+
+// AI agents (Hermes Agent, Pi coding agent)
+export type AgentKind = 'hermes' | 'pi';
+
+export interface AgentInfo {
+  service_id: string;
+  name: string;
+  kind: AgentKind;
+  placed: boolean;
+  node_id?: string | null;
+  node_name?: string | null;
+  api_url?: string | null;
+  dashboard_url?: string | null;
+}
+
+export interface AgentStatus {
+  service_id: string;
+  container?: string | null;
+  healthy: boolean;
+  detail?: string | null;
+  version?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  base_url?: string | null;
+}
+
+export interface AgentDashboardLogin {
+  url?: string | null;
+  username: string;
+  password: string;
+}
+
+/** One NDJSON record of a streamed agent reply. */
+export type AgentChatRecord =
+  | { type: 'text'; text: string }
+  | { type: 'tool'; name: string; detail: string }
+  | { type: 'notice'; message: string }
+  | { type: 'error'; message: string }
+  | { type: 'done' };

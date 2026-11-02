@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
   SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight, ScrollText,
-  BarChart3, BookOpen, Archive, FolderTree,
+  BarChart3, BookOpen, Archive, FolderTree, Bot,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -132,6 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       heading: 'Apps',
       items: [
         { tab: 'ai', label: 'AI Lab', icon: BrainCircuit },
+        { tab: 'agents', label: 'Agents', icon: Bot },
         { tab: 'ml', label: 'ML Studio', icon: Network },
         { tab: 'homeassistant', label: 'Home Assistant', icon: House },
         { tab: 'media', label: 'Media', icon: Clapperboard },
