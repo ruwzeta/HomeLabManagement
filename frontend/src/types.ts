@@ -1159,7 +1159,10 @@ export interface AgentStatus {
   provider?: string | null;
   model?: string | null;
   base_url?: string | null;
+  cloud_keys: CloudProvider[];
 }
+
+export type CloudProvider = 'anthropic' | 'openai' | 'gemini' | 'openrouter';
 
 export interface AgentDashboardLogin {
   url?: string | null;

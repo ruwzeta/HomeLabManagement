@@ -1272,6 +1272,8 @@ class AgentStatus(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     base_url: Optional[str] = None
+    # Cloud providers HomeOrch holds an API key for, e.g. ["anthropic"].
+    cloud_keys: list[str] = []
 
 
 class AgentChatRequest(BaseModel):
@@ -1283,6 +1285,16 @@ class AgentModelRequest(BaseModel):
     """Point an agent at an LLM endpoint HomeOrch knows (deployed or registered)."""
     endpoint_id: str
     model: str = Field(min_length=1, max_length=200, pattern=r"^[^\s\x00-\x1f]+$")
+
+
+CloudProvider = Literal["anthropic", "openai", "gemini", "openrouter"]
+
+
+class AgentCloudModelRequest(BaseModel):
+    """Use a cloud provider's model. A blank api_key keeps the key HomeOrch already stores for it."""
+    provider: CloudProvider
+    model: str = Field(min_length=1, max_length=200, pattern=r"^[^\s\x00-\x1f]+$")
+    api_key: str = Field(default="", max_length=500, pattern=r"^[^\s\x00-\x1f]*$")
 
 
 class AgentDashboardLogin(BaseModel):

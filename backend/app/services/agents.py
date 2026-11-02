@@ -53,6 +53,29 @@ SEPARATOR = "<<<homeorch-agent>>>"
 MAX_DETAIL = 300
 
 
+# Cloud providers: the env var both agents read the key from, Pi's provider id, and Hermes'
+# `model:` settings. Hermes has native providers for Anthropic and OpenRouter; OpenAI and
+# Gemini go through its custom OpenAI-compatible provider, which takes the key in config.yaml.
+CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
+    "anthropic": {"label": "Anthropic", "env": "ANTHROPIC_API_KEY", "pi": "anthropic",
+                  "hermes": {"provider": "anthropic"}},
+    "openrouter": {"label": "OpenRouter", "env": "OPENROUTER_API_KEY", "pi": "openrouter",
+                   "hermes": {"provider": "openrouter"}},
+    "openai": {"label": "OpenAI", "env": "OPENAI_API_KEY", "pi": "openai",
+               "hermes": {"provider": "custom", "base_url": "https://api.openai.com/v1"}},
+    "gemini": {"label": "Google Gemini", "env": "GEMINI_API_KEY", "pi": "google",
+               "hermes": {"provider": "custom", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}},
+}
+
+
+def cloud_secret_name(provider: str) -> str:
+    return f"agent_{provider}_api_key"
+
+
+def cloud_env_value(provider: str) -> str:
+    return "{{secret:" + cloud_secret_name(provider) + "}}"
+
+
 class AgentError(Exception):
     def __init__(self, detail: str, status_code: int = 400):
         super().__init__(detail)
@@ -149,7 +172,7 @@ def _hermes_model(config_text: str) -> Dict[str, Optional[str]]:
     if isinstance(model, dict):
         return {
             "provider": model.get("provider"),
-            "model": model.get("model") or model.get("default"),
+            "model": model.get("default") or model.get("model"),
             "base_url": model.get("base_url"),
         }
     return {}
@@ -279,7 +302,9 @@ def merge_pi_config(settings_text: str, models_text: str, base_url: str, model: 
     return json.dumps(settings, indent=2) + "\n", json.dumps(models, indent=2) + "\n"
 
 
-def merge_hermes_config(config_text: str, base_url: str, model: str) -> str:
+def merge_hermes_config(config_text: str, model: str, provider: str = "custom",
+                        base_url: Optional[str] = None, api_key: Optional[str] = None) -> str:
+    """Sets Hermes' main model. Other config.yaml sections, and other keys of `model:`, are kept."""
     try:
         cfg = yaml.safe_load(config_text) if config_text.strip() else {}
     except yaml.YAMLError as e:
@@ -289,8 +314,15 @@ def merge_hermes_config(config_text: str, base_url: str, model: str) -> str:
     if not isinstance(cfg, dict):
         raise AgentError("Hermes' config.yaml is not a mapping; fix it first.")
     block = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-    block.update({"provider": "custom", "model": model, "base_url": base_url, "api_key": "homeorch"})
-    block.pop("default", None)
+    for key in ("model", "base_url", "api_key"):
+        block.pop(key, None)
+    # `default` is Hermes' own key; `model` is what its Docker docs show for custom endpoints.
+    block.update({"provider": provider, "default": model})
+    if provider == "custom":
+        block["model"] = model
+    block["base_url"] = base_url or ""
+    if api_key:
+        block["api_key"] = api_key
     cfg["model"] = block
     return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
 
@@ -317,7 +349,7 @@ def set_model(node: Node, service_id: str, base_url: str, model: str) -> str:
             return f"Pi now uses {model} at {base_url}."
 
         read = executor.run(f"docker exec {name} cat {HERMES_CONFIG} 2>/dev/null", timeout=30)
-        config = merge_hermes_config(read.stdout if read.ok else "", base_url, model)
+        config = merge_hermes_config(read.stdout if read.ok else "", model, "custom", base_url, "homeorch")
         files = {HERMES_CONFIG: config}
         if read.ok and read.stdout.strip():
             files[HERMES_CONFIG + ".homeorch-bak"] = read.stdout
@@ -328,6 +360,41 @@ def set_model(node: Node, service_id: str, base_url: str, model: str) -> str:
         if not restart.ok:
             raise AgentError(f"Saved the model, but restarting Hermes failed: {(restart.stderr or restart.stdout).strip()}")
         return f"Hermes now uses {model} at {base_url}. It restarted to pick it up."
+
+
+def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_key: str) -> None:
+    """Writes the agent's model config for a cloud provider (blocking).
+
+    The key itself reaches the container as an environment variable on the next deploy;
+    only Hermes' custom provider (OpenAI, Gemini) also needs it in config.yaml.
+    """
+    spec = CLOUD_PROVIDERS[provider]
+    kind = AGENTS[service_id]
+    name = shlex.quote(service_id)
+    with ex.get_executor(node) as executor:
+        if kind == "pi":
+            read = executor.run(f"docker exec {name} cat {PI_AGENT_DIR}/settings.json 2>/dev/null", timeout=30)
+            try:
+                settings = json.loads(read.stdout) if read.ok and read.stdout.strip() else {}
+            except ValueError as e:
+                raise AgentError(f"Pi's settings.json is not valid JSON ({e}); fix it first.")
+            if not isinstance(settings, dict):
+                raise AgentError("Pi's settings.json is not a JSON object; fix it first.")
+            settings.update({"defaultProvider": spec["pi"], "defaultModel": model})
+            files = {f"{PI_AGENT_DIR}/settings.json": json.dumps(settings, indent=2) + "\n"}
+        else:
+            read = executor.run(f"docker exec {name} cat {HERMES_CONFIG} 2>/dev/null", timeout=30)
+            hermes = spec["hermes"]
+            custom = hermes["provider"] == "custom"
+            files = {HERMES_CONFIG: merge_hermes_config(
+                read.stdout if read.ok else "", model, hermes["provider"],
+                hermes.get("base_url"), api_key if custom else None,
+            )}
+            if read.ok and read.stdout.strip():
+                files[HERMES_CONFIG + ".homeorch-bak"] = read.stdout
+        result = executor.run(_write_files_script(service_id, files), timeout=30)
+        if not result.ok:
+            raise AgentError(f"Could not write the agent's config: {(result.stderr or result.stdout).strip()}")
 
 
 # ---------------------------------------------------------------------------

@@ -87,11 +87,15 @@ def test_merge_pi_config_refuses_broken_json():
 
 def test_merge_hermes_config_replaces_only_the_model_block():
     original = "model:\n  default: anthropic/claude\n  provider: anthropic\n  max_tokens: 4096\nterminal:\n  backend: local\n"
-    cfg = yaml.safe_load(agents.merge_hermes_config(original, "http://10.0.0.10:11434/v1", "qwen3:8b"))
+    cfg = yaml.safe_load(agents.merge_hermes_config(original, "qwen3:8b", "custom", "http://10.0.0.10:11434/v1", "homeorch"))
     assert cfg["terminal"] == {"backend": "local"}
-    assert cfg["model"] == {"provider": "custom", "max_tokens": 4096, "model": "qwen3:8b",
+    assert cfg["model"] == {"default": "qwen3:8b", "provider": "custom", "max_tokens": 4096, "model": "qwen3:8b",
                             "base_url": "http://10.0.0.10:11434/v1", "api_key": "homeorch"}
-    assert yaml.safe_load(agents.merge_hermes_config("", "u", "m"))["model"]["model"] == "m"
+    # Switching to a native cloud provider drops the custom endpoint and its key.
+    cloud = yaml.safe_load(agents.merge_hermes_config(yaml.safe_dump(cfg), "anthropic/claude-sonnet-4.5", "anthropic"))
+    assert cloud["model"] == {"default": "anthropic/claude-sonnet-4.5", "provider": "anthropic",
+                              "max_tokens": 4096, "base_url": ""}
+    assert yaml.safe_load(agents.merge_hermes_config("", "m"))["model"]["default"] == "m"
 
 
 # --- stream parsing ------------------------------------------------------------
@@ -250,3 +254,41 @@ def test_hermes_status_chat_and_dashboard_login(client, fake_executor, fake_herm
     chat_req = next(r for r in seen if r.url.path == "/v1/chat/completions")
     assert chat_req.headers["x-hermes-session-id"] == "chat-7"
     assert json.loads(chat_req.content)["messages"] == [{"role": "user", "content": "hi"}]
+
+
+def test_cloud_model_stores_key_as_secret_and_needs_redeploy(client, fake_executor):
+    _place(client, "pi-agent")
+    fake = fake_executor([(r"cat /root/.pi/agent/settings.json", ex.CommandResult(0, '{"theme": "dark"}', ""))])
+    body = {"provider": "anthropic", "model": "claude-sonnet-4-5"}
+    first = client.put("/api/agents/pi-agent/cloud-model", json=body)
+    assert first.status_code == 400 and "API key" in first.json()["detail"]
+
+    res = client.put("/api/agents/pi-agent/cloud-model", json={**body, "api_key": "sk-ant-secret123"})
+    assert res.status_code == 200 and res.json()["redeploy_node_id"] == "node-local"
+    alloc = next(a for a in client.get("/api/services/allocations").json() if a["service_id"] == "pi-agent")
+    assert alloc["env_overrides"]["ANTHROPIC_API_KEY"] == "{{secret:agent_anthropic_api_key}}"
+    write = next(c for c in fake.commands if "base64 -d" in c)
+    assert "sk-ant-secret123" not in write  # Pi gets the key from the environment, not a file
+
+    preview = client.get("/api/deploy/preview/node-local").json()
+    assert "ANTHROPIC_API_KEY=${SECRET_AGENT_ANTHROPIC_API_KEY}" in preview["compose_yaml"]
+    assert "SECRET_AGENT_ANTHROPIC_API_KEY=sk-ant-secret123" in preview["env_content"]
+
+    # Same provider, key kept: only the model changes, no redeploy.
+    again = client.put("/api/agents/pi-agent/cloud-model", json={**body, "model": "claude-opus-4-1"})
+    assert again.status_code == 200 and again.json()["redeploy_node_id"] is None
+    assert client.put("/api/agents/pi-agent/cloud-model", json={**body, "provider": "nope"}).status_code == 422
+
+
+def test_hermes_cloud_model_custom_provider_gets_key_in_config(client, fake_executor):
+    _place(client, "hermes-agent")
+    fake = fake_executor([(r"cat /opt/data/config.yaml", ex.CommandResult(0, "model: ''\n", ""))])
+    res = client.put("/api/agents/hermes-agent/cloud-model",
+                     json={"provider": "openai", "model": "gpt-5", "api_key": "sk-openai-1"})
+    assert res.status_code == 200
+    import base64, re, shlex
+    write = next(c for c in fake.commands if "base64 -d" in c)
+    blobs = re.findall(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", shlex.split(write)[-1])
+    cfg = yaml.safe_load(base64.b64decode(blobs[0]).decode())
+    assert cfg["model"]["provider"] == "custom" and cfg["model"]["api_key"] == "sk-openai-1"
+    assert cfg["model"]["base_url"] == "https://api.openai.com/v1"

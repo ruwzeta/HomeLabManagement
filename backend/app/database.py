@@ -502,6 +502,22 @@ async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
     return found
 
 
+async def set_secret(name: str, value: str) -> None:
+    """Stores a value the user supplied (e.g. a cloud API key) under a {{secret:name}}."""
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            (name, value),
+        )
+        await db.commit()
+
+
+async def secret_exists(name: str) -> bool:
+    async with connect() as db:
+        cursor = await db.execute("SELECT 1 FROM secrets WHERE name = ?", (name,))
+        return await cursor.fetchone() is not None
+
+
 # ---------------------------------------------------------------------------
 # App settings (JSON documents by key, e.g. the Home Assistant connection)
 # ---------------------------------------------------------------------------

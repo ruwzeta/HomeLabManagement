@@ -23,6 +23,7 @@ import type {
   AgentDashboardLogin,
   AgentInfo,
   AgentStatus,
+  CloudProvider,
   LLMEndpoint,
   LLMModel,
   Node,
@@ -360,7 +361,33 @@ const AgentCard: React.FC<AgentCardProps> = ({
           <>
             <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 text-xs">
               <dt className="text-gray-500">Node</dt>
-              <dd className="text-gray-200">{agent.node_name}</dd>
+              <dd className="text-gray-200 flex items-center gap-2 flex-wrap">
+                {agent.node_name}
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const target = nodes.find((n) => n.id === e.target.value);
+                    if (
+                      target &&
+                      confirm(
+                        `Move ${agent.name} to ${target.name}?\n\nDeploy ${target.name} to start it there, then redeploy ${agent.node_name} to remove the old copy. Its data folder doesn't move with it.`
+                      )
+                    )
+                      onPlace(target.id);
+                  }}
+                  aria-label="Move to another node"
+                  className="appearance-none w-auto bg-transparent text-gray-500 hover:text-gray-300 hover:underline text-xs border-0 p-0 cursor-pointer"
+                >
+                  <option value="">Move…</option>
+                  {nodes
+                    .filter((n) => n.id !== agent.node_id)
+                    .map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
+                      </option>
+                    ))}
+                </select>
+              </dd>
               {agent.api_url && (
                 <>
                   <dt className="text-gray-500">API</dt>
@@ -452,6 +479,15 @@ const AgentCard: React.FC<AgentCardProps> = ({
 
 // ---------------------------------------------------------------------------
 
+const CLOUD: { id: CloudProvider; label: string; example: string; hermesExample?: string }[] = [
+  { id: 'anthropic', label: 'Anthropic', example: 'claude-sonnet-4-5' },
+  { id: 'openai', label: 'OpenAI', example: 'gpt-5' },
+  { id: 'gemini', label: 'Google Gemini', example: 'gemini-2.5-pro' },
+  { id: 'openrouter', label: 'OpenRouter', example: 'anthropic/claude-sonnet-4.5' },
+];
+
+const inputClass = 'min-w-0 bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-xs text-gray-200';
+
 const ModelPicker: React.FC<{
   agent: AgentInfo;
   endpoints: LLMEndpoint[];
@@ -459,14 +495,19 @@ const ModelPicker: React.FC<{
   onSaved: (message: string) => void;
   onError: (message: string) => void;
 }> = ({ agent, endpoints, current, onSaved, onError }) => {
+  const [source, setSource] = useState<'local' | 'cloud'>(endpoints.length ? 'local' : 'cloud');
   const [endpointId, setEndpointId] = useState('');
   const [models, setModels] = useState<LLMModel[]>([]);
   const [model, setModel] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [provider, setProvider] = useState<CloudProvider>('anthropic');
+  const [apiKey, setApiKey] = useState('');
+  const [saving, setSaving] = useState<string | null>(null);
   const listId = `models-${agent.service_id}`;
+  const hasKey = !!current?.cloud_keys?.includes(provider);
+  const spec = CLOUD.find((c) => c.id === provider)!;
 
   useEffect(() => {
-    if (!endpointId) return;
+    if (source !== 'local' || !endpointId) return;
     let cancelled = false;
     api
       .getLLMModels(endpointId)
@@ -475,7 +516,17 @@ const ModelPicker: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [endpointId]);
+  }, [endpointId, source]);
+
+  const redeploy = async (nodeId: string, nodeName: string) => {
+    setSaving(`Redeploying ${nodeName}…`);
+    let log = '';
+    await streamText(api.deployStreamPath(nodeId, false), (chunk) => {
+      log += chunk;
+    });
+    const last = log.trim().split('\n').pop() || '';
+    if (last.includes('[ERROR]')) throw new Error(`Redeploying ${nodeName} failed: ${last.replace('[ERROR]', '').trim()}`);
+  };
 
   const save = async () => {
     if (
@@ -483,73 +534,136 @@ const ModelPicker: React.FC<{
       !confirm('Hermes restarts to switch models. A chat that is running now will be cut off. Continue?')
     )
       return;
-    setSaving(true);
+    setSaving('Saving…');
     try {
-      const res = await api.setAgentModel(agent.service_id, endpointId, model.trim());
-      onSaved(res.message);
+      if (source === 'local') {
+        const res = await api.setAgentModel(agent.service_id, endpointId, model.trim());
+        onSaved(res.message);
+      } else {
+        const res = await api.setAgentCloudModel(agent.service_id, provider, model.trim(), apiKey.trim());
+        setApiKey('');
+        if (res.redeploy_node_id) {
+          await redeploy(res.redeploy_node_id, res.node_name);
+          onSaved(`${agent.name} now uses ${spec.label} ${model.trim()}. ${res.node_name} was redeployed with the key.`);
+        } else {
+          onSaved(res.message);
+        }
+      }
     } catch (err: any) {
       onError(err.message);
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   };
 
-  if (endpoints.length === 0) {
-    return (
-      <p className="text-xs text-gray-500">
-        To use a local model, deploy Ollama, llama.cpp or vLLM (or register one in AI Lab), then pick it here. To use a
-        cloud model instead, add its API key (for example <code className="text-gray-300">ANTHROPIC_API_KEY</code>) as
-        an environment override on this service and redeploy.
-      </p>
-    );
-  }
+  const ready =
+    !!model.trim() && (source === 'local' ? !!endpointId : hasKey || !!apiKey.trim()) && !saving;
+
+  const tab = (value: 'local' | 'cloud', label: string) => (
+    <button
+      onClick={() => {
+        setSource(value);
+        setModel('');
+      }}
+      aria-pressed={source === value}
+      className={`px-3 py-1 rounded-md text-xs font-medium ${
+        source === value ? 'bg-dark-600 text-white' : 'text-gray-400 hover:text-gray-200'
+      }`}
+    >
+      {label}
+    </button>
+  );
 
   return (
-    <div className="space-y-2 pt-1 border-t border-dark-700">
-      <p className="text-xs text-gray-400 pt-3">
-        {current?.model ? 'Switch to another model' : 'Choose the model it uses'}
-      </p>
-      <div className="flex flex-col sm:flex-row gap-2">
-        <select
-          value={endpointId}
-          onChange={(e) => {
-            setModels([]);
-            setEndpointId(e.target.value);
-          }}
-          aria-label="LLM server"
-          className="sm:w-48 min-w-0 bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-xs text-gray-200"
-        >
-          <option value="">LLM server…</option>
-          {endpoints.map((e) => (
-            <option key={e.service_id} value={e.service_id}>
-              {e.service_name} on {e.node_name}
-            </option>
-          ))}
-        </select>
+    <div className="space-y-2 pt-3 border-t border-dark-700">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <p className="text-xs text-gray-400">{current?.model ? 'Switch to another model' : 'Choose the model it uses'}</p>
+        <div className="flex rounded-lg bg-dark-900 border border-dark-600 p-0.5" role="group" aria-label="Model source">
+          {tab('local', 'Local LLM')}
+          {tab('cloud', 'Cloud provider')}
+        </div>
+      </div>
+
+      {source === 'local' && endpoints.length === 0 ? (
+        <p className="text-xs text-gray-500">
+          No local LLM server yet. Deploy Ollama, llama.cpp or vLLM on a node (or register one you run yourself in AI
+          Lab), then pick it here.
+        </p>
+      ) : (
+        <div className="flex flex-col sm:flex-row gap-2">
+          {source === 'local' ? (
+            <select
+              value={endpointId}
+              onChange={(e) => {
+                setModels([]);
+                setEndpointId(e.target.value);
+              }}
+              aria-label="LLM server"
+              className={`sm:w-48 ${inputClass}`}
+            >
+              <option value="">LLM server…</option>
+              {endpoints.map((e) => (
+                <option key={e.service_id} value={e.service_id}>
+                  {e.service_name} on {e.node_name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              value={provider}
+              onChange={(e) => setProvider(e.target.value as CloudProvider)}
+              aria-label="Cloud provider"
+              className={`sm:w-40 ${inputClass}`}
+            >
+              {CLOUD.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <input
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            list={source === 'local' ? listId : undefined}
+            placeholder={source === 'local' ? 'Model, e.g. qwen3:8b' : `Model, e.g. ${spec.example}`}
+            aria-label="Model"
+            className={`flex-1 font-mono ${inputClass}`}
+          />
+          <datalist id={listId}>
+            {models.map((m) => (
+              <option key={m.name} value={m.name} />
+            ))}
+          </datalist>
+        </div>
+      )}
+
+      {source === 'cloud' && (
         <input
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          list={listId}
-          placeholder="Model, e.g. qwen3:8b"
-          aria-label="Model"
-          className="flex-1 min-w-0 bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-xs text-gray-200 font-mono"
+          type="password"
+          autoComplete="off"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          placeholder={hasKey ? `${spec.label} key saved. Paste a new one to replace it.` : `${spec.label} API key`}
+          aria-label={`${spec.label} API key`}
+          className={`w-full font-mono ${inputClass}`}
         />
-        <datalist id={listId}>
-          {models.map((m) => (
-            <option key={m.name} value={m.name} />
-          ))}
-        </datalist>
+      )}
+
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <p className="text-[11px] text-gray-500 flex-1 min-w-[12rem]">
+          {source === 'local'
+            ? 'Tool use works best with models trained for it, such as Qwen3 or Llama 3.1 and newer.'
+            : `HomeOrch keeps the key with its other secrets and gives it to ${agent.name} on ${agent.node_name}. A new key redeploys that node.`}
+        </p>
         <button
           onClick={save}
-          disabled={!endpointId || !model.trim() || saving}
+          disabled={!ready}
           className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/20 disabled:opacity-40"
         >
-          {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Use model
+          {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} {saving ?? 'Use model'}
         </button>
       </div>
-      <p className="text-[11px] text-gray-500">
-        Tool use works best with models trained for it, such as Qwen3 or Llama 3.1 and newer.
-      </p>
     </div>
   );
 };
