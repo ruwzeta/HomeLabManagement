@@ -524,8 +524,11 @@ const ModelPicker: React.FC<{
     await streamText(api.deployStreamPath(nodeId, false), (chunk) => {
       log += chunk;
     });
-    const last = log.trim().split('\n').pop() || '';
-    if (last.includes('[ERROR]')) throw new Error(`Redeploying ${nodeName} failed: ${last.replace('[ERROR]', '').trim()}`);
+    // Only the deployer's final success line counts; errors, exceptions and cut-off streams are failures.
+    if (!log.includes('[SUCCESS] Deployment completed')) {
+      const last = log.trim().split('\n').pop() || 'the deploy stopped early';
+      throw new Error(`Redeploying ${nodeName} failed: ${last.replace(/^\[(ERROR|EXCEPTION)\]\s*/, '')}. Open Deploy for the full log.`);
+    }
   };
 
   const save = async () => {
