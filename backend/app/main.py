@@ -14,8 +14,9 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    backups, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    agents, backups, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
 )
+from app.services.agents import AgentError
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
 from app.services.homeassistant import HomeAssistantError
@@ -90,6 +91,11 @@ async def executor_error_handler(_: Request, exc: ExecutorError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 
+@app.exception_handler(AgentError)
+async def agent_error_handler(_: Request, exc: AgentError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.exception_handler(DockerError)
 async def docker_error_handler(_: Request, exc: DockerError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
@@ -156,6 +162,7 @@ app.include_router(insights.router)
 app.include_router(docs.router)
 app.include_router(backups.router)
 app.include_router(files.router)
+app.include_router(agents.router)
 
 
 @app.get("/api/health")

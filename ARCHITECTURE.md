@@ -109,6 +109,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/files` | Per node: info (home, drives, root access), `list`, `preview`, `download` (folders as zip), `upload` (PUT, body streamed), `mkdir`, `rename`, `delete`, `root-access`; `transfers` (start, list, cancel, clear) |
 | `/api/docs` | Overview (nodes merged with devices, plus issues), `nodes/{id}` details, `devices`, `pages`, `export.md` |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
+| `/api/agents` | Hermes Agent and Pi coding agent: placement and URLs, per agent `status`, `model` (writes Hermes' `config.yaml` or Pi's `models.json` + `settings.json` in the container to use one of HomeOrch's LLM endpoints), `cloud-model` (Anthropic, OpenAI, Gemini or OpenRouter: the key is stored as a per-agent `{{secret:<agent>_<provider>_api_key}}` and set as the provider's env var on the agent's allocation, so it reaches the container on the next deploy), `chat` (NDJSON stream; Hermes through its OpenAI-compatible gateway with `X-Hermes-Session-Id`, Pi as `pi --mode json --session-id` run with `docker exec`), Hermes `dashboard-login` |
 
 All `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. The token is `HOMEORCH_API_TOKEN`, or one generated on first start and kept in `<data dir>/api_token` (mode 0600). A `?token=` query parameter is also accepted on GET requests, for download links.
 

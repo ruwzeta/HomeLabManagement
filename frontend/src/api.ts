@@ -67,6 +67,10 @@ import type {
   FilePreview,
   FileTransfer,
   FileTransferRequest,
+  AgentInfo,
+  AgentStatus,
+  AgentDashboardLogin,
+  CloudProvider,
 } from './types';
 
 const API_BASE = '/api';
@@ -346,6 +350,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ name }),
     }),
+  // AI agents
+  getAgents: () => json<AgentInfo[]>('/agents'),
+  getAgentStatus: (serviceId: string) => json<AgentStatus>(`/agents/${enc(serviceId)}/status`),
+  setAgentModel: (serviceId: string, endpointId: string, model: string) =>
+    json<{ message: string; base_url: string }>(`/agents/${enc(serviceId)}/model`, {
+      method: 'PUT',
+      body: JSON.stringify({ endpoint_id: endpointId, model }),
+    }),
+  setAgentCloudModel: (serviceId: string, provider: CloudProvider, model: string, apiKey: string) =>
+    json<{ message: string; redeploy_node_id: string | null; node_name: string }>(
+      `/agents/${enc(serviceId)}/cloud-model`,
+      { method: 'PUT', body: JSON.stringify({ provider, model, api_key: apiKey }) }
+    ),
+  getAgentDashboardLogin: (serviceId: string) =>
+    json<AgentDashboardLogin>(`/agents/${enc(serviceId)}/dashboard-login`),
+  agentChatPath: (serviceId: string) => `/agents/${enc(serviceId)}/chat`,
+
   registerLLMEndpoint: (ep: ExternalLLMEndpointInput) =>
     json<LLMEndpoint>('/llm/external', { method: 'POST', body: JSON.stringify(ep) }),
   removeLLMEndpoint: async (serviceId: string) => {

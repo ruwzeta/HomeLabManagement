@@ -318,6 +318,69 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         api_kind="llamacpp",
     ),
 
+    # --- AI AGENTS (managed from the Agents tab) ---
+    ServiceTemplate(
+        id="hermes-agent",
+        name="Hermes Agent",
+        category="ai",
+        description="Nous Research's self-improving agent with memory, skills and tools. HomeOrch talks to its OpenAI-compatible gateway (8642); the web dashboard (9119) signs in as 'admin' with the password shown in the Agents tab. Pick its model from the Agents tab.",
+        image="nousresearch/hermes-agent:stable",
+        command=["gateway", "run"],
+        default_ports=[
+            PortMapping(host=8642, container=8642, protocol="tcp"),
+            PortMapping(host=9119, container=9119, protocol="tcp"),
+        ],
+        min_ram_mb=2048,
+        min_cpu_cores=1.0,
+        shm_size="1g",
+        storage_requirements=[
+            VolumeMapping(host_path="./hermes-agent", container_path="/opt/data", mode="rw"),
+        ],
+        env_variables={
+            "API_SERVER_ENABLED": "true",
+            "API_SERVER_HOST": "0.0.0.0",
+            "API_SERVER_KEY": "{{secret:hermes_api_key}}",
+            "HERMES_DASHBOARD": "1",
+            "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "admin",
+            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "{{secret:hermes_dashboard_password}}",
+            "TZ": "Etc/UTC",
+        },
+        dependencies=[],
+        docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/docker",
+        default_enabled=True,
+        always_on=True,
+    ),
+    ServiceTemplate(
+        id="pi-agent",
+        name="Pi Coding Agent",
+        category="ai",
+        description="The pi coding agent in a sandbox container. HomeOrch runs it on demand from the Agents tab; it can only touch the ./pi-agent/workspace folder. Installs pi on first start, so give it a minute.",
+        image="node:22-bookworm-slim",
+        command=[
+            "sh", "-c",
+            "command -v pi >/dev/null 2>&1 || "
+            "(apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl ripgrep "
+            "&& rm -rf /var/lib/apt/lists/* "
+            "&& npm install -g --ignore-scripts @earendil-works/pi-coding-agent); "
+            "exec sleep infinity",
+        ],
+        init=True,
+        min_ram_mb=1024,
+        min_cpu_cores=1.0,
+        storage_requirements=[
+            VolumeMapping(host_path="./pi-agent/config", container_path="/root/.pi", mode="rw"),
+            VolumeMapping(host_path="./pi-agent/workspace", container_path="/workspace", mode="rw"),
+        ],
+        env_variables={
+            "PI_SKIP_VERSION_CHECK": "1",
+            "PI_TELEMETRY": "0",
+            "TZ": "Etc/UTC",
+        },
+        dependencies=[],
+        docs_url="https://pi.dev/docs/latest",
+        default_enabled=True,
+    ),
+
     # --- AI APPS & SEARCH ---
     ServiceTemplate(
         id="lightrag",
