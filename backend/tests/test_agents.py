@@ -178,6 +178,8 @@ def test_pi_status_and_chat(client, fake_executor):
                                                  '{"defaultProvider":"homeorch","defaultModel":"qwen3:8b"}\n'
                                                  f"{sep}\n" '{"providers":{"homeorch":{"baseUrl":"http://ollama:11434/v1"}}}', "")),
         (r"pi --mode json", ex.CommandResult(0, pi_out, "")),
+        (r"cat /root/.pi/agent/settings.json", ex.CommandResult(
+            0, '{"defaultProvider":"homeorch","defaultModel":"qwen3:8b"}', "")),
     ])
     status = client.get("/api/agents/pi-agent/status").json()
     assert status["healthy"] and status["version"] == "1.2.3" and status["container"] == "running"
@@ -185,7 +187,9 @@ def test_pi_status_and_chat(client, fake_executor):
 
     res = client.post("/api/agents/pi-agent/chat", json={"message": "list files", "session_id": "chat-1"})
     assert _records(res.text) == [{"type": "text", "text": "Done."}, {"type": "done"}]
-    assert any("--session-id chat-1 -- 'list files'" in c for c in fake.commands)
+    # The saved model is passed every turn, so a resumed session can't keep an older one.
+    assert any("--provider homeorch --model qwen3:8b --session-id chat-1 -- 'list files'" in c
+               for c in fake.commands)
     assert not any("kill -INT" in c for c in fake.commands)
 
 

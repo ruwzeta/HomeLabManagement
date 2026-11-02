@@ -541,11 +541,21 @@ class PiStreamParser:
         return [event("error", message=_short(tail, 1000))]
 
 
-def pi_command(service_id: str, session_id: str, message: str) -> str:
+def pi_command(service_id: str, session_id: str, message: str,
+               provider: Optional[str] = None, model: Optional[str] = None) -> str:
+    # A resumed session restores the model it last used, so pass the chosen one every turn.
+    selected = f"--provider {shlex.quote(provider)} --model {shlex.quote(model)} " if provider and model else ""
     return (
         f"docker exec -w {PI_WORKSPACE} {shlex.quote(service_id)} "
-        f"pi --mode json --session-id {shlex.quote(session_id)} -- {shlex.quote(message)}"
+        f"pi --mode json {selected}--session-id {shlex.quote(session_id)} -- {shlex.quote(message)}"
     )
+
+
+def pi_selected_model(executor: ex.Executor, service_id: str) -> Tuple[Optional[str], Optional[str]]:
+    """The provider and model saved in Pi's settings.json (what the Agents tab shows)."""
+    read = executor.run(f"docker exec {shlex.quote(service_id)} cat {PI_AGENT_DIR}/settings.json 2>/dev/null", timeout=30)
+    selected = _pi_model(read.stdout if read.ok else "", "")
+    return selected.get("provider"), selected.get("model")
 
 
 def pi_abort_command(service_id: str, session_id: str) -> str:
@@ -570,7 +580,9 @@ def pi_chat(node: Node, service_id: str, session_id: str, message: str, stop: th
         return
     try:
         with executor:
-            for line in executor.stream(pi_command(service_id, session_id, message), stop=stop):
+            provider, model = pi_selected_model(executor, service_id)
+            command = pi_command(service_id, session_id, message, provider, model)
+            for line in executor.stream(command, stop=stop):
                 code = ex.parse_exit_marker(line)
                 if code is not None:
                     finished = True
