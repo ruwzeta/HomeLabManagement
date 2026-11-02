@@ -481,3 +481,20 @@ def test_keep_both_folds_case_for_windows_destinations(local_files, tmp_path, mo
         time.sleep(0.01)
     # (This fake Windows folder is really case-sensitive, so "A.txt" itself looks free.)
     assert len({v.lower() for v in t.targets.values()}) == 2, t.targets
+
+
+def test_keep_both_inside_a_copied_folder(local_files, tmp_path):
+    src, dst = tmp_path / "a", tmp_path / "b"
+    (src / "proj").mkdir(parents=True); dst.mkdir()
+    (src / "proj" / "notes.txt").write_text("mine")
+    (dst / "proj").mkdir()
+    (dst / "proj" / "notes.txt").write_text("clash")  # as if another source name folded onto it
+    fs = files.LocalFS()
+    t = files.FileTransfer(id="t", mode="copy", status="running", src_node_id="a", src_node_name="a",
+                           dst_node_id="b", dst_node_name="b", sources=[], destination=str(dst),
+                           on_conflict="rename", started_at="now")
+    item = files._Item(str(src / "proj" / "notes.txt"), "proj/notes.txt", "file", 4, None, None)
+    assert files._copy_item(fs, fs, item, str(dst / "proj" / "notes.txt"), t, files.threading.Event())
+    assert (dst / "proj" / "notes.txt").read_text() == "clash"
+    assert (dst / "proj" / "notes (copy).txt").read_text() == "mine"
+    assert t.skipped == 0

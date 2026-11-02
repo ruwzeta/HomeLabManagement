@@ -1318,7 +1318,12 @@ def _copy_item(src_fs: FileSystem, dst_fs: FileSystem, item: _Item, dst: str, t:
     if existing is not None:
         if existing.kind == "dir":
             raise FileError("a folder with that name is in the way")
-        if t.on_conflict != "overwrite":
+        if t.on_conflict == "rename":
+            # Inside a copied folder this only happens when two source names clash on the
+            # destination (A.txt and a.txt going to Windows): keep both here too.
+            folder = parent_of(dst) or "/"
+            dst, existing = join(folder, _copy_name(dst_fs, folder, posixpath.basename(dst))), None
+        elif t.on_conflict != "overwrite":
             t.files_done += 1
             t.skipped += 1
             t.bytes_done += item.size
