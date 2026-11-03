@@ -17,10 +17,10 @@ Chats stream to the browser as NDJSON records:
 ``{"type": "notice", "message": ...}``, ``{"type": "error", "message": ...}`` and a final
 ``{"type": "done"}``.
 """
-import base64
 import json
 import shlex
 import threading
+import uuid
 from collections import deque
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Tuple
 
@@ -141,10 +141,6 @@ def openai_base_url(ctx: RenderContext, endpoint: LLMEndpoint, agent_node: Node)
         url = endpoint.base_url
     url = url.rstrip("/")
     return url if url.endswith("/v1") else f"{url}/v1"
-
-
-def _b64(data: str) -> str:
-    return base64.b64encode(data.encode()).decode()
 
 
 def _sections(output: str, count: int) -> List[str]:
@@ -269,14 +265,26 @@ async def hermes_health(info: AgentInfo, status: AgentStatus) -> AgentStatus:
 # Model configuration
 # ---------------------------------------------------------------------------
 
-def _write_files_script(service_id: str, files: Dict[str, str]) -> str:
-    """One `docker exec` that writes each file (base64, so any content is shell-safe)."""
-    steps = []
+def write_container_files(executor: ex.Executor, service_id: str, files: Dict[str, str]) -> None:
+    """Writes files inside the agent's container.
+
+    The content never goes on a command line: Hermes' config.yaml can exceed the kernel's
+    per-argument limit ("Argument list too long"). Each file is staged on the node with
+    the executor (SFTP or a local write, mode 600 because it may hold a key), then piped
+    into the container, so the file keeps the owner the container's user gives it.
+    """
     for path, content in files.items():
+        staged = f"/tmp/homeorch-agent-{uuid.uuid4().hex}"
+        executor.write_file(staged, content, 0o600)
         folder = path.rsplit("/", 1)[0]
-        steps.append(f"mkdir -p {shlex.quote(folder)} && echo {_b64(content)} | base64 -d > {shlex.quote(path)}")
-    inner = " && ".join(steps)
-    return f"docker exec {shlex.quote(service_id)} sh -c {shlex.quote(inner)}"
+        inner = f"mkdir -p {shlex.quote(folder)} && cat > {shlex.quote(path)}"
+        result = executor.run(
+            f"docker exec -i {shlex.quote(service_id)} sh -c {shlex.quote(inner)} < {staged}; "
+            f"rc=$?; rm -f {staged}; exit $rc",
+            timeout=30,
+        )
+        if not result.ok:
+            raise AgentError(f"Could not write {path} in {service_id}: {(result.stderr or result.stdout).strip()}")
 
 
 def merge_pi_config(settings_text: str, models_text: str, base_url: str, model: str) -> Tuple[str, str]:
@@ -341,12 +349,10 @@ def set_model(node: Node, service_id: str, base_url: str, model: str) -> str:
             )
             settings_text, models_text = _sections(read.stdout, 2)
             settings, models = merge_pi_config(settings_text, models_text, base_url, model)
-            result = executor.run(_write_files_script(service_id, {
+            write_container_files(executor, service_id, {
                 f"{PI_AGENT_DIR}/settings.json": settings,
                 f"{PI_AGENT_DIR}/models.json": models,
-            }), timeout=30)
-            if not result.ok:
-                raise AgentError(f"Could not write Pi's config: {(result.stderr or result.stdout).strip()}")
+            })
             return f"Pi now uses {model} at {base_url}."
 
         read = executor.run(f"docker exec {name} cat {HERMES_CONFIG} 2>/dev/null", timeout=30)
@@ -354,9 +360,7 @@ def set_model(node: Node, service_id: str, base_url: str, model: str) -> str:
         files = {HERMES_CONFIG: config}
         if read.ok and read.stdout.strip():
             files[HERMES_CONFIG + ".homeorch-bak"] = read.stdout
-        result = executor.run(_write_files_script(service_id, files), timeout=30)
-        if not result.ok:
-            raise AgentError(f"Could not write Hermes' config.yaml: {(result.stderr or result.stdout).strip()}")
+        write_container_files(executor, service_id, files)
         restart = executor.run(f"docker restart {name}", timeout=120)
         if not restart.ok:
             raise AgentError(f"Saved the model, but restarting Hermes failed: {(restart.stderr or restart.stdout).strip()}")
@@ -394,9 +398,7 @@ def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_
             )}
             if read.ok and read.stdout.strip():
                 files[HERMES_CONFIG + ".homeorch-bak"] = read.stdout
-        result = executor.run(_write_files_script(service_id, files), timeout=30)
-        if not result.ok:
-            raise AgentError(f"Could not write the agent's config: {(result.stderr or result.stdout).strip()}")
+        write_container_files(executor, service_id, files)
         # Ask the container itself, so a deploy that failed earlier is retried rather than assumed.
         env = executor.run(f"docker exec {name} printenv {spec['env']}", timeout=30)
         return env.ok and env.stdout.strip() == api_key
