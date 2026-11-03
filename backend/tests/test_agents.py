@@ -21,6 +21,17 @@ def _ctx(placements, secrets=None):
     return RenderContext(nodes=[CORE, GPU], allocations=allocs, catalog=catalog, secrets=secrets or {})
 
 
+def _written(fake):
+    """Files written inside containers: {container path: content}, from the staged uploads."""
+    import re
+    out = {}
+    for c in fake.commands:
+        m = re.search(r"cat > (\S+?)'? < (/tmp/homeorch-agent-[0-9a-f]+);", c)
+        if m:
+            out[m.group(1)] = fake.files[m.group(2)]
+    return out
+
+
 def _records(text):
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
@@ -200,8 +211,12 @@ def test_pi_set_model_writes_config_in_container(client, fake_executor):
     fake = fake_executor([(r"cat /root/.pi/agent", ex.CommandResult(0, f"{{}}\n{agents.SEPARATOR}\n", ""))])
     res = client.put("/api/agents/pi-agent/model", json={"endpoint_id": ep["service_id"], "model": "qwen3:8b"})
     assert res.status_code == 200 and res.json()["base_url"] == "http://192.168.1.50:8080/v1"
-    write = next(c for c in fake.commands if "base64 -d" in c)
-    assert write.startswith("docker exec pi-agent sh -c ") and "/root/.pi/agent/models.json" in write
+    written = _written(fake)
+    assert json.loads(written["/root/.pi/agent/models.json"])["providers"]["homeorch"]["baseUrl"] == \
+        "http://192.168.1.50:8080/v1"
+    assert json.loads(written["/root/.pi/agent/settings.json"])["defaultModel"] == "qwen3:8b"
+    assert any(c.startswith("docker exec -i pi-agent sh -c ") and "rm -f /tmp/homeorch-agent-" in c
+               for c in fake.commands)
     assert client.put("/api/agents/pi-agent/model", json={"endpoint_id": "nope", "model": "m"}).status_code == 404
     assert client.put("/api/agents/pi-agent/model", json={"endpoint_id": "x", "model": "a b"}).status_code == 422
 
@@ -276,8 +291,9 @@ def test_cloud_model_stores_key_as_secret_and_needs_redeploy(client, fake_execut
     assert res.status_code == 200 and res.json()["redeploy_node_id"] == "node-local"
     alloc = next(a for a in client.get("/api/services/allocations").json() if a["service_id"] == "pi-agent")
     assert alloc["env_overrides"]["ANTHROPIC_API_KEY"] == "{{secret:pi_agent_anthropic_api_key}}"
-    write = next(c for c in fake.commands if "base64 -d" in c)
-    assert "not-a-real-key" not in write  # Pi gets the key from the environment, not a file
+    # Pi gets the key from the environment, never from a file or a command line.
+    assert not any("not-a-real-key" in content for content in _written(fake).values())
+    assert not any("not-a-real-key" in c for c in fake.commands)
 
     preview = client.get("/api/deploy/preview/node-local").json()
     assert "ANTHROPIC_API_KEY=${SECRET_PI_AGENT_ANTHROPIC_API_KEY}" in preview["compose_yaml"]
@@ -300,9 +316,20 @@ def test_hermes_cloud_model_custom_provider_gets_key_in_config(client, fake_exec
     res = client.put("/api/agents/hermes-agent/cloud-model",
                      json={"provider": "openai", "model": "gpt-5", "api_key": "also-not-a-real-key"})
     assert res.status_code == 200
-    import base64, re, shlex
-    write = next(c for c in fake.commands if "base64 -d" in c)
-    blobs = re.findall(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", shlex.split(write)[-1])
-    cfg = yaml.safe_load(base64.b64decode(blobs[0]).decode())
+    cfg = yaml.safe_load(_written(fake)["/opt/data/config.yaml"])
     assert cfg["model"]["provider"] == "custom" and cfg["model"]["api_key"] == "also-not-a-real-key"
     assert cfg["model"]["base_url"] == "https://api.openai.com/v1"
+
+
+def test_large_hermes_config_never_goes_on_the_command_line(client, fake_executor):
+    """Hermes' config.yaml can be bigger than the kernel's 128 KB per-argument limit."""
+    _place(client, "hermes-agent")
+    big = "model: ''\nnotes: |\n" + "".join(f"  line {i} {'x' * 80}\n" for i in range(3000))
+    fake = fake_executor([(r"cat /opt/data/config.yaml", ex.CommandResult(0, big, ""))])
+    res = client.put("/api/agents/hermes-agent/cloud-model",
+                     json={"provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "api_key": "fake"})
+    assert res.status_code == 200
+    assert len(big) > 200_000 and max(len(c) for c in fake.commands) < 1000
+    written = _written(fake)
+    assert written["/opt/data/config.yaml.homeorch-bak"] == big
+    assert yaml.safe_load(written["/opt/data/config.yaml"])["model"]["provider"] == "openrouter"
