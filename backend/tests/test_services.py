@@ -309,3 +309,13 @@ def test_buildable_service_renders_compose_build_with_escaped_dollars():
     assert "$DISPLAY" not in svc["build"]["dockerfile_inline"].replace("$$", "")
     assert svc["ports"] == ["6080:6080"]
     assert warnings == []
+
+
+def test_build_kept_with_gpu_passthrough_unless_gpu_image_is_used():
+    ctx = _ctx({"f1-race-replay": "gpu"})
+    svc_t = ctx.catalog["f1-race-replay"]
+    svc_t.requires_gpu, svc_t.preferred_gpu_type = True, "any"
+    assert "build" in _services(generate_node_compose(GPU, ctx)[0])["f1-race-replay"]
+    svc_t.gpu_images = {"nvidia": "example/f1:cuda"}
+    svc = _services(generate_node_compose(GPU, ctx)[0])["f1-race-replay"]
+    assert svc["image"] == "example/f1:cuda" and "build" not in svc
