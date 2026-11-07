@@ -194,6 +194,12 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
             "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
             "networks": ["homelab-network"],
         }
+        if svc.build and not gpu:
+            # Compose interpolates $VAR in these, so escape them for the Dockerfile.
+            service_def["build"] = {
+                "context": svc.build.context.replace("$", "$$"),
+                "dockerfile_inline": svc.build.dockerfile_inline.replace("$", "$$"),
+            }
         if svc.init:
             service_def["init"] = True
 

@@ -6,7 +6,7 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# --- Docker CLI + compose plugin (to manage the host's own containers) ------
+# --- Docker CLI + compose and buildx plugins (to manage the host's own containers) ------
 FROM docker:27-cli AS dockercli
 
 # --- Runtime -----------------------------------------------------------------
@@ -19,6 +19,8 @@ RUN apt-get update \
 
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+# Compose builds images (catalog services with `build`, e.g. F1 Race Replay) through buildx.
+COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r ./backend/requirements.txt
