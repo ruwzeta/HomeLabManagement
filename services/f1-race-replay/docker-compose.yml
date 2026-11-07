@@ -1,0 +1,24 @@
+# F1 Race Replay served as a web page for the Home Assistant Sports view.
+#   docker compose up -d --build
+# Then open http://<this machine's LAN IP>:6080/
+services:
+  f1-race-replay:
+    build: .
+    container_name: f1-race-replay
+    restart: unless-stopped
+    ports:
+      - "${F1_REPLAY_PORT:-6080}:6080"
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      # Size of the virtual screen; the browser scales it to fit the card.
+      - RESOLUTION=${F1_REPLAY_RESOLUTION:-1600x900}
+      # Optional. When set, add ?password=<it> to the URL in Home Assistant.
+      - VNC_PASSWORD=${F1_REPLAY_VNC_PASSWORD:-}
+    volumes:
+      - f1-fastf1-cache:/app/.fastf1-cache
+      - f1-computed-data:/app/computed_data
+    shm_size: "512m"
+
+volumes:
+  f1-fastf1-cache:
+  f1-computed-data:

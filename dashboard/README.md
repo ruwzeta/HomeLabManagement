@@ -27,3 +27,7 @@ The refresh was applied with Core stopped and an atomic file replacement. Its pr
 For GPS updates, enable Background location and Location zone under the Android app's Settings > Companion app > Manage sensors > Location sensors, allow background location access, and set Location sent to Exact. The app must be able to reach Home Assistant to send updates. See the [Companion location documentation](https://companion.home-assistant.io/docs/core/location/).
 
 The section was saved through the dashboard editor without restarting Home Assistant. The original configuration is backed up locally in `.tmp/home-before-phone-20261022.yaml` (ignored by Git). To remove the change, delete the Pixel 10 Pro section in the dashboard editor. Keep configuration backups and screenshots out of Home Assistant's public `www` directory.
+
+## F1 Race Replay
+
+`home-f1-replay.yaml` is a Webpage card for the Sports view that shows [F1 Race Replay](https://github.com/IAmTomShaw/f1-race-replay). That project is a desktop app, so `services/f1-race-replay/` runs it in a container on a LAN machine and serves its screen as a web page (noVNC on port 6080). Start the container first, then add the card with that machine's LAN IP. The card works when Home Assistant is opened over `http`; browsers block it inside an `https` dashboard.

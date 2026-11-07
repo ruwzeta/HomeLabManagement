@@ -1,0 +1,7 @@
+# F1 Race Replay card for the Sports view (see services/f1-race-replay/README.md).
+# Replace <LAN IP> with the address of the machine running the container.
+type: iframe
+url: http://<LAN IP>:6080/
+aspect_ratio: 56%
+grid_options:
+  columns: full
