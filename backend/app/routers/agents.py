@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 
 from app.context import build_render_context
 from app.database import get_or_create_secrets, list_external_endpoints, save_allocation, secret_exists, set_secret
-from app.models import AgentChatRequest, AgentCloudModelRequest, AgentDashboardLogin, AgentInfo, AgentModelRequest, AgentStatus
+from app.models import AgentChatGPTModelRequest, AgentChatRequest, AgentCloudModelRequest, AgentDashboardLogin, AgentInfo, AgentModelRequest, AgentStatus
 from app.services import agents, docker_ops, llm
 from app.services.streaming import iterate_blocking
 
@@ -76,6 +76,30 @@ async def set_agent_cloud_model(service_id: str, payload: AgentCloudModelRequest
             await asyncio.to_thread(docker_ops.container_action, node, service_id, "restart")
         message = f"{info.name} now uses {spec['label']} {payload.model}."
     return {"message": message, "redeploy_node_id": node.id if redeploy else None, "node_name": node.name}
+
+
+def _hermes_only(info, what: str) -> None:
+    if info.kind != "hermes":
+        raise agents.AgentError(f"{what} is only available for Hermes.", 404)
+
+
+@router.post("/{service_id}/chatgpt-login")
+async def chatgpt_login(service_id: str):
+    """Starts Hermes' ChatGPT sign-in and streams what it prints (a URL and a code to enter there)
+    as NDJSON records until the sign-in is approved or fails."""
+    info, node = agents.placed_agent(await build_render_context(), service_id)
+    _hermes_only(info, "ChatGPT sign-in")
+    stream = iterate_blocking(lambda stop: agents.chatgpt_login(node, service_id, stop))
+    return StreamingResponse(stream, media_type="application/x-ndjson")
+
+
+@router.put("/{service_id}/chatgpt-model")
+async def set_chatgpt_model(service_id: str, payload: AgentChatGPTModelRequest):
+    """Uses a model through the ChatGPT account Hermes is signed in to."""
+    info, node = agents.placed_agent(await build_render_context(), service_id)
+    _hermes_only(info, "ChatGPT sign-in")
+    message = await asyncio.to_thread(agents.set_chatgpt_model, node, service_id, payload.model)
+    return {"message": message}
 
 
 @router.post("/{service_id}/chat")

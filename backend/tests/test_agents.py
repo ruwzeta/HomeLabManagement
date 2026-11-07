@@ -310,15 +310,76 @@ def test_cloud_model_stores_key_as_secret_and_needs_redeploy(client, fake_execut
     assert client.put("/api/agents/pi-agent/cloud-model", json={**body, "provider": "nope"}).status_code == 422
 
 
-def test_hermes_cloud_model_custom_provider_gets_key_in_config(client, fake_executor):
+def test_hermes_openai_key_uses_native_provider_from_env(client, fake_executor):
     _place(client, "hermes-agent")
     fake = fake_executor([(r"cat /opt/data/config.yaml", ex.CommandResult(0, "model: ''\n", ""))])
     res = client.put("/api/agents/hermes-agent/cloud-model",
                      json={"provider": "openai", "model": "gpt-5", "api_key": "also-not-a-real-key"})
+    assert res.status_code == 200 and res.json()["redeploy_node_id"] == "node-local"
+    cfg = yaml.safe_load(_written(fake)["/opt/data/config.yaml"])
+    assert cfg["model"]["provider"] == "openai-api" and cfg["model"]["default"] == "gpt-5"
+    # Hermes reads OPENAI_API_KEY itself, so the key stays out of config.yaml.
+    assert "api_key" not in cfg["model"]
+    preview = client.get("/api/deploy/preview/node-local").json()
+    assert "OPENAI_API_KEY=${SECRET_HERMES_AGENT_OPENAI_API_KEY}" in preview["compose_yaml"]
+
+
+def test_hermes_gemini_custom_provider_gets_key_in_config(client, fake_executor):
+    _place(client, "hermes-agent")
+    fake = fake_executor([(r"cat /opt/data/config.yaml", ex.CommandResult(0, "model: ''\n", ""))])
+    res = client.put("/api/agents/hermes-agent/cloud-model",
+                     json={"provider": "gemini", "model": "gemini-2.5-pro", "api_key": "also-not-a-real-key"})
     assert res.status_code == 200
     cfg = yaml.safe_load(_written(fake)["/opt/data/config.yaml"])
     assert cfg["model"]["provider"] == "custom" and cfg["model"]["api_key"] == "also-not-a-real-key"
-    assert cfg["model"]["base_url"] == "https://api.openai.com/v1"
+    assert cfg["model"]["base_url"].startswith("https://generativelanguage.googleapis.com")
+
+
+def test_chatgpt_login_streams_hermes_output(client, fake_executor):
+    _place(client, "hermes-agent")
+    printed = "\x1b[1mOpen https://auth.openai.com/codex/device\x1b[0m\r\nand enter code ABCD-1234\n\nLogged in.\n"
+    fake = fake_executor([(r"hermes auth add openai-codex", ex.CommandResult(0, printed, ""))])
+    res = client.post("/api/agents/hermes-agent/chatgpt-login")
+    assert res.status_code == 200
+    records = _records(res.text)
+    assert records[:3] == [
+        {"type": "output", "text": "Open https://auth.openai.com/codex/device"},
+        {"type": "output", "text": "and enter code ABCD-1234"},
+        {"type": "output", "text": "Logged in."},
+    ]
+    assert records[-1]["type"] == "done"
+    login = next(c for c in fake.commands if "auth add" in c)
+    assert "PYTHONUNBUFFERED=1" in login and "hermes-agent" in login
+
+    fake_executor([(r"hermes auth add", ex.CommandResult(1, "Login failed\n", ""))])
+    failed = _records(client.post("/api/agents/hermes-agent/chatgpt-login").text)
+    assert failed[-1]["type"] == "error" and "exit code 1" in failed[-1]["message"]
+
+    _place(client, "pi-agent")
+    assert client.post("/api/agents/pi-agent/chatgpt-login").status_code == 404
+
+
+def test_chatgpt_status_and_model(client, fake_executor, fake_hermes):
+    _place(client, "hermes-agent")
+    signed_in = {"count": "0"}
+    fake = fake_executor([
+        (r"docker inspect", lambda _: ex.CommandResult(
+            0, f"running\n{agents.SEPARATOR}\nmodel: ''\n{agents.SEPARATOR}\n{signed_in['count']}\n", "")),
+        (r"grep -c openai-codex", lambda _: ex.CommandResult(0 if signed_in["count"] != "0" else 1,
+                                                             signed_in["count"], "")),
+        (r"cat /opt/data/config.yaml", ex.CommandResult(0, "model:\n  provider: openrouter\n  default: x\n", "")),
+    ])
+    assert client.get("/api/agents/hermes-agent/status").json()["chatgpt_signed_in"] is False
+    early = client.put("/api/agents/hermes-agent/chatgpt-model", json={"model": "gpt-5.1-codex"})
+    assert early.status_code == 409 and "Sign in" in early.json()["detail"]
+
+    signed_in["count"] = "1"
+    assert client.get("/api/agents/hermes-agent/status").json()["chatgpt_signed_in"] is True
+    res = client.put("/api/agents/hermes-agent/chatgpt-model", json={"model": "gpt-5.1-codex"})
+    assert res.status_code == 200
+    cfg = yaml.safe_load(_written(fake)["/opt/data/config.yaml"])
+    assert cfg["model"]["provider"] == "openai-codex" and cfg["model"]["default"] == "gpt-5.1-codex"
+    assert any(c.startswith("docker restart") for c in fake.commands)
 
 
 def test_large_hermes_config_never_goes_on_the_command_line(client, fake_executor):

@@ -366,6 +366,12 @@ export const api = {
   getAgentDashboardLogin: (serviceId: string) =>
     json<AgentDashboardLogin>(`/agents/${enc(serviceId)}/dashboard-login`),
   agentChatPath: (serviceId: string) => `/agents/${enc(serviceId)}/chat`,
+  chatgptLoginPath: (serviceId: string) => `/agents/${enc(serviceId)}/chatgpt-login`,
+  setAgentChatGPTModel: (serviceId: string, model: string) =>
+    json<{ message: string }>(`/agents/${enc(serviceId)}/chatgpt-model`, {
+      method: 'PUT',
+      body: JSON.stringify({ model }),
+    }),
 
   registerLLMEndpoint: (ep: ExternalLLMEndpointInput) =>
     json<LLMEndpoint>('/llm/external', { method: 'POST', body: JSON.stringify(ep) }),

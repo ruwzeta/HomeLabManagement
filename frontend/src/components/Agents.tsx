@@ -15,11 +15,13 @@ import {
   Info,
   Check,
   Copy,
+  LogIn,
 } from 'lucide-react';
 import { api, streamText } from '../api';
 import { Markdown } from './Markdown';
 import type {
   AgentChatRecord,
+  ChatGPTLoginRecord,
   AgentDashboardLogin,
   AgentInfo,
   AgentStatus,
@@ -486,6 +488,23 @@ const CLOUD: { id: CloudProvider; label: string; example: string; hermesExample?
   { id: 'openrouter', label: 'OpenRouter', example: 'anthropic/claude-sonnet-4.5' },
 ];
 
+type ModelSource = 'local' | 'cloud' | 'chatgpt';
+
+/** Renders Hermes' sign-in output with its links clickable. */
+const LinkedLine: React.FC<{ text: string }> = ({ text }) => (
+  <>
+    {text.split(/(https?:\/\/[^\s<>"']+)/g).map((part, i) =>
+      /^https?:\/\//.test(part) ? (
+        <a key={i} href={part} target="_blank" rel="noreferrer noopener" className="text-cyan-300 underline break-all">
+          {part}
+        </a>
+      ) : (
+        <React.Fragment key={i}>{part}</React.Fragment>
+      )
+    )}
+  </>
+);
+
 const inputClass = 'min-w-0 bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-xs text-gray-200';
 
 const ModelPicker: React.FC<{
@@ -495,7 +514,12 @@ const ModelPicker: React.FC<{
   onSaved: (message: string) => void;
   onError: (message: string) => void;
 }> = ({ agent, endpoints, current, onSaved, onError }) => {
-  const [source, setSource] = useState<'local' | 'cloud'>(endpoints.length ? 'local' : 'cloud');
+  const [source, setSource] = useState<ModelSource>(endpoints.length ? 'local' : 'cloud');
+  const [loginLines, setLoginLines] = useState<string[]>([]);
+  const [loginResult, setLoginResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
+  const loginAbort = useRef<AbortController | null>(null);
+  const signedIn = !!current?.chatgpt_signed_in;
   const [endpointId, setEndpointId] = useState('');
   const [models, setModels] = useState<LLMModel[]>([]);
   const [model, setModel] = useState('');
@@ -531,6 +555,55 @@ const ModelPicker: React.FC<{
     }
   };
 
+  useEffect(() => () => loginAbort.current?.abort(), []);
+
+  const signIn = async () => {
+    setLoginLines([]);
+    setLoginResult(null);
+    setLoggingIn(true);
+    const controller = new AbortController();
+    loginAbort.current = controller;
+    let buffer = '';
+    let result: { ok: boolean; message: string } | null = null;
+    const flush = (final: boolean) => {
+      const lines = buffer.split('\n');
+      buffer = final ? '' : lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const record = JSON.parse(line) as ChatGPTLoginRecord;
+          if (record.type === 'output') setLoginLines((prev) => [...prev, record.text]);
+          else result = { ok: record.type === 'done', message: record.message };
+        } catch {
+          // Not a record; ignore.
+        }
+      }
+    };
+    try {
+      await streamText(
+        api.chatgptLoginPath(agent.service_id),
+        (chunk) => {
+          buffer += chunk;
+          flush(false);
+        },
+        { method: 'POST' },
+        controller.signal
+      );
+      flush(true);
+      const final: { ok: boolean; message: string } = result ?? {
+        ok: false,
+        message: 'The sign-in stopped without saying whether it worked.',
+      };
+      setLoginResult(final);
+      if (final.ok) onSaved(`${agent.name} is signed in to ChatGPT.`);
+    } catch (err: any) {
+      setLoginResult({ ok: false, message: err.name === 'AbortError' ? 'Sign-in cancelled.' : err.message });
+    } finally {
+      loginAbort.current = null;
+      setLoggingIn(false);
+    }
+  };
+
   const save = async () => {
     if (
       agent.kind === 'hermes' &&
@@ -541,6 +614,9 @@ const ModelPicker: React.FC<{
     try {
       if (source === 'local') {
         const res = await api.setAgentModel(agent.service_id, endpointId, model.trim());
+        onSaved(res.message);
+      } else if (source === 'chatgpt') {
+        const res = await api.setAgentChatGPTModel(agent.service_id, model.trim());
         onSaved(res.message);
       } else {
         const res = await api.setAgentCloudModel(agent.service_id, provider, model.trim(), apiKey.trim());
@@ -559,10 +635,11 @@ const ModelPicker: React.FC<{
     }
   };
 
-  const ready =
-    !!model.trim() && (source === 'local' ? !!endpointId : hasKey || !!apiKey.trim()) && !saving;
+  const sourceReady =
+    source === 'local' ? !!endpointId : source === 'chatgpt' ? signedIn : hasKey || !!apiKey.trim();
+  const ready = !!model.trim() && sourceReady && !saving && !loggingIn;
 
-  const tab = (value: 'local' | 'cloud', label: string) => (
+  const tab = (value: ModelSource, label: string) => (
     <button
       onClick={() => {
         setSource(value);
@@ -584,8 +661,56 @@ const ModelPicker: React.FC<{
         <div className="flex rounded-lg bg-dark-900 border border-dark-600 p-0.5" role="group" aria-label="Model source">
           {tab('local', 'Local LLM')}
           {tab('cloud', 'Cloud provider')}
+          {agent.kind === 'hermes' && tab('chatgpt', 'ChatGPT account')}
         </div>
       </div>
+
+      {source === 'chatgpt' && (
+        <div className="rounded-lg bg-dark-900 border border-dark-600 px-3 py-2 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className={signedIn ? 'text-emerald-300' : 'text-gray-400'}>
+              {signedIn
+                ? 'Hermes is signed in to a ChatGPT account.'
+                : 'Sign in with your ChatGPT account (Plus, Pro or Codex plan) instead of an API key.'}
+            </span>
+            {loggingIn ? (
+              <button
+                onClick={() => loginAbort.current?.abort()}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20"
+              >
+                <Square className="w-3.5 h-3.5" /> Cancel
+              </button>
+            ) : (
+              <button
+                onClick={signIn}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-gray-200 bg-dark-700 border border-dark-600 hover:bg-dark-600"
+              >
+                <LogIn className="w-3.5 h-3.5" /> {signedIn ? 'Sign in again' : 'Sign in with ChatGPT'}
+              </button>
+            )}
+          </div>
+          {(loggingIn || loginLines.length > 0) && (
+            <div className="font-mono text-[11px] text-gray-300 whitespace-pre-wrap break-words space-y-0.5 max-h-48 overflow-y-auto">
+              {loginLines.map((line, i) => (
+                <div key={i}>
+                  <LinkedLine text={line} />
+                </div>
+              ))}
+              {loggingIn && (
+                <div className="flex items-center gap-1.5 text-gray-500 font-sans">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {loginLines.length
+                    ? 'Open the link, enter the code and approve. This updates when you are done.'
+                    : 'Starting the sign-in…'}
+                </div>
+              )}
+            </div>
+          )}
+          {loginResult && (
+            <p className={loginResult.ok ? 'text-emerald-300' : 'text-rose-300'}>{loginResult.message}</p>
+          )}
+        </div>
+      )}
 
       {source === 'local' && endpoints.length === 0 ? (
         <p className="text-xs text-gray-500">
@@ -611,7 +736,7 @@ const ModelPicker: React.FC<{
                 </option>
               ))}
             </select>
-          ) : (
+          ) : source === 'cloud' ? (
             <select
               value={provider}
               onChange={(e) => setProvider(e.target.value as CloudProvider)}
@@ -624,12 +749,18 @@ const ModelPicker: React.FC<{
                 </option>
               ))}
             </select>
-          )}
+          ) : null}
           <input
             value={model}
             onChange={(e) => setModel(e.target.value)}
             list={source === 'local' ? listId : undefined}
-            placeholder={source === 'local' ? 'Model, e.g. qwen3:8b' : `Model, e.g. ${spec.example}`}
+            placeholder={
+              source === 'local'
+                ? 'Model, e.g. qwen3:8b'
+                : source === 'chatgpt'
+                  ? 'Model, e.g. gpt-5-codex'
+                  : `Model, e.g. ${spec.example}`
+            }
             aria-label="Model"
             className={`flex-1 font-mono ${inputClass}`}
           />
@@ -657,7 +788,9 @@ const ModelPicker: React.FC<{
         <p className="text-[11px] text-gray-500 flex-1 min-w-[12rem]">
           {source === 'local'
             ? 'Tool use works best with models trained for it, such as Qwen3 or Llama 3.1 and newer.'
-            : `HomeOrch keeps the key with its other secrets and gives it to ${agent.name} on ${agent.node_name}. A new key redeploys that node.`}
+            : source === 'chatgpt'
+              ? 'Hermes keeps the sign-in in its data folder on the node and uses your ChatGPT plan, not API credit.'
+              : `HomeOrch keeps the key with its other secrets and gives it to ${agent.name} on ${agent.node_name}. A new key redeploys that node.`}
         </p>
         <button
           onClick={save}

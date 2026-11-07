@@ -18,6 +18,7 @@ Chats stream to the browser as NDJSON records:
 ``{"type": "done"}``.
 """
 import json
+import re
 import shlex
 import threading
 import uuid
@@ -40,6 +41,9 @@ HERMES_DASHBOARD_SECRET = "hermes_dashboard_password"
 HERMES_DASHBOARD_USER = "admin"
 HERMES_CONFIG = "/opt/data/config.yaml"
 HERMES_MODEL_NAME = "hermes-agent"
+# Hermes' ChatGPT sign-in: an OAuth device-code login whose token Hermes keeps in auth.json.
+HERMES_AUTH = "/opt/data/auth.json"
+CHATGPT_PROVIDER = "openai-codex"
 
 PI_AGENT_DIR = "/root/.pi/agent"
 PI_WORKSPACE = "/workspace"
@@ -54,15 +58,16 @@ MAX_DETAIL = 300
 
 
 # Cloud providers: the env var both agents read the key from, Pi's provider id, and Hermes'
-# `model:` settings. Hermes has native providers for Anthropic and OpenRouter; OpenAI and
-# Gemini go through its custom OpenAI-compatible provider, which takes the key in config.yaml.
+# `model:` settings. Hermes has native providers for Anthropic, OpenAI (`openai-api`, which
+# reads OPENAI_API_KEY) and OpenRouter; Gemini goes through its custom OpenAI-compatible
+# provider, which takes the key in config.yaml.
 CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "anthropic": {"label": "Anthropic", "env": "ANTHROPIC_API_KEY", "pi": "anthropic",
                   "hermes": {"provider": "anthropic"}},
     "openrouter": {"label": "OpenRouter", "env": "OPENROUTER_API_KEY", "pi": "openrouter",
                    "hermes": {"provider": "openrouter"}},
     "openai": {"label": "OpenAI", "env": "OPENAI_API_KEY", "pi": "openai",
-               "hermes": {"provider": "custom", "base_url": "https://api.openai.com/v1"}},
+               "hermes": {"provider": "openai-api"}},
     "gemini": {"label": "Google Gemini", "env": "GEMINI_API_KEY", "pi": "google",
                "hermes": {"provider": "custom", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}},
 }
@@ -198,7 +203,10 @@ def _status_script(service_id: str, kind: AgentKind) -> str:
     sep = f"echo {shlex.quote(SEPARATOR)}"
     inspect = f"docker inspect -f '{{{{.State.Status}}}}' {name} 2>/dev/null || echo missing"
     if kind == "hermes":
-        return f"{inspect}; {sep}; docker exec {name} cat {HERMES_CONFIG} 2>/dev/null"
+        return (
+            f"{inspect}; {sep}; docker exec {name} cat {HERMES_CONFIG} 2>/dev/null; {sep}; "
+            f"docker exec {name} grep -c {CHATGPT_PROVIDER} {HERMES_AUTH} 2>/dev/null"
+        )
     return (
         f"{inspect}; {sep}; docker exec {name} pi --version 2>&1; {sep}; "
         f"docker exec {name} cat {PI_AGENT_DIR}/settings.json 2>/dev/null; {sep}; "
@@ -219,9 +227,10 @@ def read_status(node: Node, service_id: str) -> AgentStatus:
         out = executor.run(_status_script(service_id, kind), timeout=30).stdout
     status = AgentStatus(service_id=service_id)
     if kind == "hermes":
-        state, config = _sections(out, 2)
+        state, config, chatgpt = _sections(out, 3)
         status.container = _container_state(state)
         _apply(status, _hermes_model(config))
+        status.chatgpt_signed_in = chatgpt.strip().isdigit() and int(chatgpt.strip()) > 0
         return status
     state, version, settings, models = _sections(out, 4)
     status.container = _container_state(state)
@@ -371,7 +380,7 @@ def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_
     """Writes the agent's model config for a cloud provider (blocking).
 
     The key itself reaches the container as an environment variable on the next deploy;
-    only Hermes' custom provider (OpenAI, Gemini) also needs it in config.yaml.
+    only Hermes' custom provider (Gemini) also needs it in config.yaml.
     Returns True when the running container already has this key in its environment.
     """
     spec = CLOUD_PROVIDERS[provider]
@@ -402,6 +411,87 @@ def set_cloud_model(node: Node, service_id: str, provider: str, model: str, api_
         # Ask the container itself, so a deploy that failed earlier is retried rather than assumed.
         env = executor.run(f"docker exec {name} printenv {spec['env']}", timeout=30)
         return env.ok and env.stdout.strip() == api_key
+
+
+# ---------------------------------------------------------------------------
+# ChatGPT sign-in (Hermes' openai-codex provider)
+# ---------------------------------------------------------------------------
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r")
+
+
+def chatgpt_login_command(service_id: str) -> str:
+    """`hermes auth add openai-codex` with its device-code flow (the default; it needs no browser
+    in the container). Unbuffered and colourless, so the URL and code show up as they print."""
+    return (
+        f"docker exec -e PYTHONUNBUFFERED=1 -e NO_COLOR=1 -e TERM=dumb {shlex.quote(service_id)} "
+        f"hermes auth add {CHATGPT_PROVIDER} < /dev/null"
+    )
+
+
+def chatgpt_login_abort_command(service_id: str) -> str:
+    """Stops a sign-in the browser walked away from. Scans /proc in case the image has no pkill."""
+    pattern = f"auth add {CHATGPT_PROVIDER}"
+    script = (
+        "for p in /proc/[0-9]*; do pid=${p#/proc/}; [ \"$pid\" = \"$$\" ] && continue; "
+        f"tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -qF -- {shlex.quote(pattern)} && kill $pid; "
+        "done; true"
+    )
+    return f"docker exec {shlex.quote(service_id)} sh -c {shlex.quote(script)}"
+
+
+def chatgpt_login(node: Node, service_id: str, stop: threading.Event) -> Iterator[str]:
+    """Runs Hermes' ChatGPT login and relays what it prints (the sign-in URL and code), blocking.
+
+    Hermes' printed wording isn't documented, so lines are passed on as they are rather than parsed.
+    """
+    finished = False
+    try:
+        executor = ex.get_executor(node)
+    except ex.ExecutorError as e:
+        yield event("error", message=f"Could not reach {node.name}: {e}")
+        return
+    try:
+        with executor:
+            for line in executor.stream(chatgpt_login_command(service_id), stop=stop):
+                code = ex.parse_exit_marker(line)
+                if code is not None:
+                    finished = True
+                    if code == 0:
+                        yield event("done", message="Signed in to ChatGPT. Pick a model and press Use model.")
+                    else:
+                        yield event("error", message=f"Hermes' sign-in stopped (exit code {code}). See the output above.")
+                    break
+                text = ANSI.sub("", line).rstrip()
+                if text.strip():
+                    yield event("output", text=text)
+    except Exception as e:  # noqa: BLE001 - the response has started; report it in the stream
+        yield event("error", message=f"Lost the connection to {node.name}: {e}")
+    finally:
+        if not finished:
+            try:
+                with ex.get_executor(node) as executor:
+                    executor.run(chatgpt_login_abort_command(service_id), timeout=15)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
+
+def set_chatgpt_model(node: Node, service_id: str, model: str) -> str:
+    """Points Hermes at its openai-codex provider (the signed-in ChatGPT account) and restarts it."""
+    name = shlex.quote(service_id)
+    with ex.get_executor(node) as executor:
+        signed_in = executor.run(f"docker exec {name} grep -c {CHATGPT_PROVIDER} {HERMES_AUTH}", timeout=30)
+        if not signed_in.ok:
+            raise AgentError("Hermes isn't signed in to ChatGPT yet. Press Sign in with ChatGPT first.", 409)
+        read = executor.run(f"docker exec {name} cat {HERMES_CONFIG} 2>/dev/null", timeout=30)
+        files = {HERMES_CONFIG: merge_hermes_config(read.stdout if read.ok else "", model, CHATGPT_PROVIDER)}
+        if read.ok and read.stdout.strip():
+            files[HERMES_CONFIG + ".homeorch-bak"] = read.stdout
+        write_container_files(executor, service_id, files)
+        restart = executor.run(f"docker restart {name}", timeout=120)
+        if not restart.ok:
+            raise AgentError(f"Saved the model, but restarting Hermes failed: {(restart.stderr or restart.stdout).strip()}")
+    return f"Hermes now uses {model} with your ChatGPT account. It restarted to pick it up."
 
 
 # ---------------------------------------------------------------------------
