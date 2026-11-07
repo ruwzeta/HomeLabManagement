@@ -20,6 +20,14 @@ class PortMapping(BaseModel):
     protocol: str = "tcp"
 
 
+class ServiceBuild(BaseModel):
+    """Build the image on the node instead of pulling it (compose `build:`)."""
+    # Build context: a git URL ("https://github.com/o/r.git#<commit>") or a path on the node.
+    context: str
+    # Dockerfile text, so no file has to exist in the context.
+    dockerfile_inline: str
+
+
 class VolumeMapping(BaseModel):
     host_path: str
     container_path: str
@@ -88,6 +96,8 @@ class ServiceTemplate(BaseModel):
     category: ServiceCategory
     description: str = ""
     image: str
+    # When set, `image` is the tag the node builds from this instead of pulling.
+    build: Optional[ServiceBuild] = None
     default_ports: list[PortMapping] = []
     min_ram_mb: int = 512
     min_cpu_cores: float = 0.5

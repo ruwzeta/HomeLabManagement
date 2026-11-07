@@ -187,13 +187,21 @@ def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, Lis
     for alloc in node_allocations:
         svc = ctx.catalog[alloc.service_id]
         gpu = gpu_settings(svc, node)
+        image = svc.gpu_images.get(node.gpu_vendor, svc.image) if gpu else svc.image
         service_def: Dict[str, Any] = {
-            "image": svc.gpu_images.get(node.gpu_vendor, svc.image) if gpu else svc.image,
+            "image": image,
             "container_name": alloc.service_id,
             "restart": "unless-stopped",
             "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
             "networks": ["homelab-network"],
         }
+        # Build only the default image; a GPU-specific image is pulled instead.
+        if svc.build and image == svc.image:
+            # Compose interpolates $VAR in these, so escape them for the Dockerfile.
+            service_def["build"] = {
+                "context": svc.build.context.replace("$", "$$"),
+                "dockerfile_inline": svc.build.dockerfile_inline.replace("$", "$$"),
+            }
         if svc.init:
             service_def["init"] = True
 

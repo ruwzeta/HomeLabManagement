@@ -1,5 +1,6 @@
 from typing import List, Dict
 from app.models import ServiceTemplate, PortMapping, VolumeMapping
+from app.services import f1_race_replay
 
 DEFAULT_CATALOG: List[ServiceTemplate] = [
     # --- MEDIA & STREAMING ---
@@ -696,6 +697,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         default_enabled=False,
         always_on=True,
     ),
+    f1_race_replay.TEMPLATE,
 ]
 
 BUILTIN_IDS = {t.id for t in DEFAULT_CATALOG}

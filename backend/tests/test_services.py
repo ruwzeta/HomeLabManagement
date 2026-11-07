@@ -296,3 +296,26 @@ async def test_iterate_blocking_stops_producer_on_cancel():
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def test_buildable_service_renders_compose_build_with_escaped_dollars():
+    ctx = _ctx({"f1-race-replay": "core"})
+    compose, _, warnings = generate_node_compose(CORE, ctx)
+    svc = _services(compose)["f1-race-replay"]
+    assert svc["image"].startswith("homeorch/f1-race-replay:")
+    assert svc["build"]["context"].startswith("https://github.com/IAmTomShaw/f1-race-replay.git#")
+    # Compose would otherwise interpolate the start script's shell variables.
+    assert '"$$DISPLAY"' in svc["build"]["dockerfile_inline"]
+    assert "$DISPLAY" not in svc["build"]["dockerfile_inline"].replace("$$", "")
+    assert svc["ports"] == ["6080:6080"]
+    assert warnings == []
+
+
+def test_build_kept_with_gpu_passthrough_unless_gpu_image_is_used():
+    ctx = _ctx({"f1-race-replay": "gpu"})
+    svc_t = ctx.catalog["f1-race-replay"]
+    svc_t.requires_gpu, svc_t.preferred_gpu_type = True, "any"
+    assert "build" in _services(generate_node_compose(GPU, ctx)[0])["f1-race-replay"]
+    svc_t.gpu_images = {"nvidia": "example/f1:cuda"}
+    svc = _services(generate_node_compose(GPU, ctx)[0])["f1-race-replay"]
+    assert svc["image"] == "example/f1:cuda" and "build" not in svc

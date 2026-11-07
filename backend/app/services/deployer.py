@@ -2,6 +2,8 @@ import shlex
 import threading
 from typing import Iterator
 
+import yaml
+
 from app.models import Node
 from app.services import executor as ex
 
@@ -45,7 +47,10 @@ def deploy_stack(
 
         steps = [f"cd {qdir}"]
         if pull:
-            steps.append("docker compose pull")
+            # Images built on the node (catalog `build`) have nothing to pull. The flag
+            # needs Compose 2.15+, so only use it when the stack builds something.
+            builds = any("build" in s for s in (yaml.safe_load(compose_yaml) or {}).get("services", {}).values())
+            steps.append("docker compose pull --ignore-buildable" if builds else "docker compose pull")
         steps.append("docker compose up -d --remove-orphans")
         steps.append("docker compose ps")
         command = " && ".join(steps) + " 2>&1"

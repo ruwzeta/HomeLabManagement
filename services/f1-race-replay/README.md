@@ -9,7 +9,14 @@ through Mesa llvmpipe, so no GPU is needed) and serves that screen as a web
 page with noVNC. Home Assistant shows the page in a Webpage card, and you use
 the app inside the card with the mouse and keyboard as usual.
 
-## Run it
+## Run it from HomeOrch
+
+F1 Race Replay is in HomeOrch's service catalog (Home category). Enable it,
+place it on a node and deploy. The node builds the image from the upstream
+project on the first deploy, which takes several minutes. The template lives in
+`backend/app/services/f1_race_replay.py`.
+
+## Run it by hand
 
 On any LAN machine with Docker (Docker Desktop on Windows works):
 
