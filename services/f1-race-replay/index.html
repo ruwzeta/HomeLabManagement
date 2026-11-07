@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>F1 Race Replay</title>
+<script>
+  // Open the noVNC client already connected and scaled to the frame
+  // (e.g. a Home Assistant Webpage card). Query parameters such as
+  // ?password=... are passed through.
+  var params = new URLSearchParams(window.location.search);
+  if (!params.has("autoconnect")) params.set("autoconnect", "true");
+  if (!params.has("resize")) params.set("resize", "scale");
+  if (!params.has("reconnect")) params.set("reconnect", "true");
+  window.location.replace("vnc.html?" + params.toString());
+</script>
+</head>
+<body>Loading F1 Race Replay… <a href="vnc.html?autoconnect=true&resize=scale">Open</a></body>
+</html>
