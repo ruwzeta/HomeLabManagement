@@ -1284,6 +1284,8 @@ class AgentStatus(BaseModel):
     base_url: Optional[str] = None
     # Cloud providers HomeOrch holds an API key for, e.g. ["anthropic"].
     cloud_keys: list[str] = []
+    # Hermes only: whether it holds a ChatGPT (openai-codex) sign-in.
+    chatgpt_signed_in: bool = False
 
 
 class AgentChatRequest(BaseModel):
@@ -1298,6 +1300,11 @@ class AgentModelRequest(BaseModel):
 
 
 CloudProvider = Literal["anthropic", "openai", "gemini", "openrouter"]
+
+
+class AgentChatGPTModelRequest(BaseModel):
+    """Use a model through Hermes' ChatGPT account sign-in."""
+    model: str = Field(min_length=1, max_length=200, pattern=r"^[^\s\x00-\x1f]+$")
 
 
 class AgentCloudModelRequest(BaseModel):

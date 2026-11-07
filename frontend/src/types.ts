@@ -1160,6 +1160,7 @@ export interface AgentStatus {
   model?: string | null;
   base_url?: string | null;
   cloud_keys: CloudProvider[];
+  chatgpt_signed_in?: boolean;
 }
 
 export type CloudProvider = 'anthropic' | 'openai' | 'gemini' | 'openrouter';
@@ -1177,3 +1178,9 @@ export type AgentChatRecord =
   | { type: 'notice'; message: string }
   | { type: 'error'; message: string }
   | { type: 'done' };
+
+/** One NDJSON record of Hermes' ChatGPT sign-in. */
+export type ChatGPTLoginRecord =
+  | { type: 'output'; text: string }
+  | { type: 'error'; message: string }
+  | { type: 'done'; message: string };
