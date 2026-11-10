@@ -1,0 +1,153 @@
+# Curated Home Assistant automations for HomeOrch.
+# Install directly from the HomeOrch UI (Home Assistant -> Automations -> Smart automations)
+# or include in Home Assistant's /config/automations.yaml.
+
+- id: homeorch_alectra_off_peak
+  alias: Alectra TOU Off-Peak & On-Peak Alerts
+  description: "Managed by HomeOrch: alerts on Alectra TOU period transitions."
+  mode: single
+  trigger:
+    - platform: state
+      entity_id: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_active_peak
+  condition:
+    - condition: template
+      value_template: "{{ trigger.to_state.state | lower in ['off-peak', 'off_peak', 'on-peak', 'on_peak'] }}"
+  action:
+    - service: persistent_notification.create
+      data:
+        notification_id: homeorch_alectra_tou
+        title: "Electricity Period: {{ states('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_active_peak') }}"
+        message: >-
+          Current all-in rate: {{ states('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_current_all_in_rate') }}
+          {{ state_attr('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_current_all_in_rate', 'unit_of_measurement') or '$/kWh' }}.
+          Next change at {{ states('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_next_peak_starts') }}.
+
+- id: homeorch_barrie_weather_alert
+  alias: Barrie Weather Warning & Air Quality Alert
+  description: "Managed by HomeOrch: Environment Canada Barrie alerts & high AQHI notifications."
+  mode: single
+  trigger:
+    - platform: state
+      entity_id:
+        - sensor.barrie_warnings
+        - sensor.barrie_watches
+        - sensor.barrie_advisories
+    - platform: numeric_state
+      entity_id: sensor.barrie_aqhi
+      above: 6
+  condition:
+    - condition: template
+      value_template: "{{ trigger.to_state.state not in ['0', 'unknown', 'unavailable', 'none', 'None', ''] }}"
+  action:
+    - service: persistent_notification.create
+      data:
+        notification_id: homeorch_barrie_weather_alert
+        title: Barrie Weather / AQHI Alert
+        message: >-
+          {{ trigger.to_state.attributes.friendly_name or trigger.entity_id }}:
+          {{ trigger.to_state.state }} (Temp: {{ states('sensor.barrie_temperature') }}°C,
+          AQHI: {{ states('sensor.barrie_aqhi') }}).
+
+- id: homeorch_sunset_welcome_lights
+  alias: Sunset & Evening Arrival Warm Lighting
+  description: "Managed by HomeOrch: cozy evening lighting for the Den."
+  mode: single
+  trigger:
+    - platform: sun
+      event: sunset
+      offset: "-00:20:00"
+    - platform: state
+      entity_id:
+        - person.ruwi
+        - person.sathya
+      to: home
+  condition:
+    - condition: or
+      conditions:
+        - condition: state
+          entity_id: person.ruwi
+          state: home
+        - condition: state
+          entity_id: person.sathya
+          state: home
+    - condition: sun
+      after: sunset
+      after_offset: "-00:25:00"
+  action:
+    - service: light.turn_on
+      target:
+        entity_id: light.den_light_bulb
+      data:
+        brightness_pct: 60
+
+- id: homeorch_away_all_off
+  alias: Away Mode Auto All-Off
+  description: "Managed by HomeOrch: turns off lights and media when everyone is away."
+  mode: single
+  trigger:
+    - platform: state
+      entity_id:
+        - person.ruwi
+        - person.sathya
+      to: not_home
+      for: "00:10:00"
+  condition:
+    - condition: state
+      entity_id: person.ruwi
+      state: not_home
+    - condition: state
+      entity_id: person.sathya
+      state: not_home
+  action:
+    - service: script.turn_on
+      target:
+        entity_id: script.all_off
+
+- id: homeorch_low_battery_and_ink
+  alias: Low Battery & Canon Printer Ink Guard
+  description: "Managed by HomeOrch: low battery and printer ink notifications."
+  mode: queued
+  trigger:
+    - platform: numeric_state
+      entity_id: sensor.h5179_d418_battery
+      below: 20
+    - platform: numeric_state
+      entity_id: sensor.pixel_10_pro_battery_level
+      below: 15
+    - platform: numeric_state
+      entity_id:
+        - sensor.canon_ts3420_black
+        - sensor.canon_ts3420_color
+      below: 15
+  action:
+    - service: persistent_notification.create
+      data:
+        notification_id: "homeorch_low_level_{{ trigger.entity_id | replace('.', '_') }}"
+        title: "Low Battery / Ink: {{ trigger.to_state.attributes.friendly_name or trigger.entity_id }}"
+        message: "{{ trigger.to_state.attributes.friendly_name or trigger.entity_id }} is down to {{ trigger.to_state.state }}%."
+
+- id: homeorch_workspace_comfort
+  alias: Workspace Climate & Humidity Guard
+  description: "Managed by HomeOrch: monitors workspace temperature and humidity comfort bounds."
+  mode: single
+  trigger:
+    - platform: numeric_state
+      entity_id: sensor.workspace_thermometer_humidity
+      below: 30
+      for: "00:15:00"
+    - platform: numeric_state
+      entity_id: sensor.workspace_thermometer_humidity
+      above: 65
+      for: "00:15:00"
+    - platform: numeric_state
+      entity_id: sensor.workspace_thermometer_temperature
+      above: 27
+      for: "00:15:00"
+  action:
+    - service: persistent_notification.create
+      data:
+        notification_id: homeorch_workspace_comfort
+        title: Workspace Climate Notice
+        message: >-
+          Workspace is at {{ states('sensor.workspace_thermometer_temperature') }}°C
+          and {{ states('sensor.workspace_thermometer_humidity') }}% humidity.

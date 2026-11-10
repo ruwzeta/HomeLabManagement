@@ -1,0 +1,106 @@
+# Compact Barrie & Environment Canada Weather section for the Home view.
+# Replaces the 29 raw Environment Canada sensor tiles with conditional alert banners,
+# a daily forecast card, and 6 essential Barrie condition tiles.
+
+type: grid
+cards:
+  - type: heading
+    heading: Weather & Barrie
+    icon: mdi:weather-partly-cloudy
+  - type: tile
+    entity: sensor.barrie_warnings
+    name: Weather Warning
+    icon: mdi:alert-octagon
+    color: red
+    visibility:
+      - condition: state
+        entity: sensor.barrie_warnings
+        state_not:
+          - "0"
+          - unknown
+          - unavailable
+          - none
+          - None
+          - ""
+    grid_options:
+      columns: full
+  - type: tile
+    entity: sensor.barrie_watches
+    name: Weather Watch
+    icon: mdi:weather-lightning-rainy
+    color: deep-orange
+    visibility:
+      - condition: state
+        entity: sensor.barrie_watches
+        state_not:
+          - "0"
+          - unknown
+          - unavailable
+          - none
+          - None
+          - ""
+    grid_options:
+      columns: full
+  - type: tile
+    entity: sensor.barrie_advisories
+    name: Weather Advisory
+    icon: mdi:alert
+    color: amber
+    visibility:
+      - condition: state
+        entity: sensor.barrie_advisories
+        state_not:
+          - "0"
+          - unknown
+          - unavailable
+          - none
+          - None
+          - ""
+    grid_options:
+      columns: full
+  - type: tile
+    entity: sensor.barrie_statements
+    name: Special Weather Statement
+    icon: mdi:information-outline
+    color: blue
+    visibility:
+      - condition: state
+        entity: sensor.barrie_statements
+        state_not:
+          - "0"
+          - unknown
+          - unavailable
+          - none
+          - None
+          - ""
+    grid_options:
+      columns: full
+  - type: weather-forecast
+    entity: weather.forecast_home
+    forecast_type: daily
+    grid_options:
+      columns: full
+  - type: tile
+    entity: sensor.barrie_temperature
+    name: Barrie Temp
+    icon: mdi:thermometer
+  - type: tile
+    entity: sensor.barrie_current_condition
+    name: Condition
+    icon: mdi:weather-cloudy
+  - type: tile
+    entity: sensor.barrie_chance_of_precipitation
+    name: Precip Chance
+    icon: mdi:weather-rainy
+  - type: tile
+    entity: sensor.barrie_aqhi
+    name: Air Quality (AQHI)
+    icon: mdi:air-filter
+  - type: tile
+    entity: sensor.barrie_uv_index
+    name: UV Index
+    icon: mdi:weather-sunny-alert
+  - type: tile
+    entity: sensor.barrie_wind_speed
+    name: Wind Speed
+    icon: mdi:weather-windy

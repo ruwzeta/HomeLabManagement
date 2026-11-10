@@ -1,11 +1,21 @@
 import asyncio
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body
+from fastapi.responses import StreamingResponse
 
 from app.context import require_node
 from app.database import get_node_by_id, get_setting, save_setting
-from app.models import HomeAssistantConfig, HomeAssistantConfigPublic, Node
+from app.models import (
+    HomeAssistantAutomationPreset,
+    HomeAssistantBackup,
+    HomeAssistantBackupCreate,
+    HomeAssistantBackupSchedule,
+    HomeAssistantConfig,
+    HomeAssistantConfigPublic,
+    HomeAssistantPruneRequest,
+    Node,
+)
 from app.services import homeassistant as ha
 from app.services.executor import ExecutorError
 
@@ -34,9 +44,12 @@ async def get_config():
 async def update_config(payload: HomeAssistantConfig):
     if payload.node_id:
         await require_node(payload.node_id)
+    existing = await _config()
     if not payload.token:
         # The API never returns the token, so an empty value means "unchanged".
-        payload.token = (await _config()).token
+        payload.token = existing.token
+    if not payload.backup_schedule.last_scheduled_at:
+        payload.backup_schedule.last_scheduled_at = existing.backup_schedule.last_scheduled_at
     await save_setting(SETTING_KEY, payload.model_dump_json())
     return HomeAssistantConfigPublic.from_config(payload)
 
@@ -83,9 +96,57 @@ async def install_update(entity_id: str):
     return {"message": await ha.install_update(await _config(), entity_id)}
 
 
+@router.get("/backups")
+async def list_backups() -> Dict[str, List[HomeAssistantBackup]]:
+    return {"backups": await ha.list_backups(await _config())}
+
+
 @router.post("/backups")
-async def create_backup():
-    return {"message": await ha.create_backup(await _config())}
+async def create_backup(payload: Optional[HomeAssistantBackupCreate] = Body(default=None)):
+    name = payload.name if payload else ""
+    return {"message": await ha.create_backup(await _config(), name=name)}
+
+
+@router.put("/backups/schedule", response_model=HomeAssistantConfigPublic)
+async def update_backup_schedule(schedule: HomeAssistantBackupSchedule):
+    cfg = await _config()
+    if not schedule.last_scheduled_at:
+        schedule.last_scheduled_at = cfg.backup_schedule.last_scheduled_at
+    cfg.backup_schedule = schedule
+    await save_setting(SETTING_KEY, cfg.model_dump_json())
+    return HomeAssistantConfigPublic.from_config(cfg)
+
+
+@router.post("/backups/prune")
+async def prune_backups(payload: HomeAssistantPruneRequest):
+    return await ha.prune_backups(await _config(), payload.keep_last)
+
+
+@router.delete("/backups/{slug}")
+async def delete_backup(slug: str):
+    return {"message": await ha.delete_backup(await _config(), slug)}
+
+
+@router.get("/backups/{slug}/download")
+async def download_backup(slug: str):
+    if not ha.BACKUP_SLUG_RE.match(slug):
+        raise ha.HomeAssistantError(f"Invalid backup slug: {slug}", 400)
+    cfg = await _config()
+    return StreamingResponse(
+        ha.download_backup(cfg, slug),
+        media_type="application/x-tar",
+        headers={"Content-Disposition": f'attachment; filename="ha-backup-{slug}.tar"'},
+    )
+
+
+@router.get("/automations/presets")
+async def get_automation_presets() -> Dict[str, List[HomeAssistantAutomationPreset]]:
+    return {"presets": await ha.list_automation_presets(await _config())}
+
+
+@router.post("/automations/presets")
+async def install_automation_presets(preset_ids: List[str] = Body(default=[], embed=True)):
+    return await ha.install_automation_presets(await _config(), preset_ids or None)
 
 
 @router.get("/entities")

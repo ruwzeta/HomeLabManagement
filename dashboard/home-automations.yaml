@@ -1,0 +1,40 @@
+# Automations & Backups section for the Home view.
+type: grid
+cards:
+  - type: heading
+    heading: Automations & Backups
+    icon: mdi:robot-happy-outline
+  - type: tile
+    entity: automation.alectra_tou_off_peak_on_peak_alerts
+    name: Alectra Off-Peak Alerts
+    icon: mdi:transmission-tower-import
+  - type: tile
+    entity: automation.barrie_weather_warning_air_quality_alert
+    name: Barrie Weather Alerts
+    icon: mdi:weather-lightning-rainy
+  - type: tile
+    entity: automation.sunset_evening_arrival_warm_lighting
+    name: Sunset Warm Lighting
+    icon: mdi:weather-sunset
+  - type: tile
+    entity: automation.away_mode_auto_all_off
+    name: Away Auto All-Off
+    icon: mdi:home-export-outline
+  - type: tile
+    entity: automation.low_battery_canon_printer_ink_guard
+    name: Battery & Ink Guard
+    icon: mdi:battery-heart-variant
+  - type: tile
+    entity: automation.workspace_climate_humidity_guard
+    name: Workspace Comfort
+    icon: mdi:thermometer-check
+  - type: button
+    name: Create Full HA Backup
+    icon: mdi:database-export-outline
+    show_state: false
+    tap_action:
+      action: perform-action
+      perform_action: hassio.backup_full
+    grid_options:
+      columns: full
+      rows: 2

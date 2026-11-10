@@ -52,6 +52,16 @@ def hass(monkeypatch):
             return httpx.Response(200, json=seen.mode.get("flow", {"type": "form", "flow_id": "abc123", "step_id": "config"}))
         if path == "/api/config/config_entries/flow/abc123":
             return httpx.Response(200, json={"type": "create_entry"})
+        if path == "/api/hassio/backups" and request.method == "GET":
+            return httpx.Response(200, json={"result": "ok", "data": {"backups": seen.mode.get("backups", [])}})
+        if path.startswith("/api/hassio/backups/") and path.endswith("/download"):
+            return httpx.Response(200, content=b"TAR-BYTES", headers={"content-type": "application/x-tar"})
+        if path.startswith("/api/hassio/backups/") and request.method == "DELETE":
+            slug = path.rsplit("/", 1)[-1]
+            seen.mode["backups"] = [b for b in seen.mode.get("backups", []) if b.get("slug") != slug]
+            return httpx.Response(200, json={"result": "ok"})
+        if path.startswith("/api/config/automation/config/") and request.method == "POST":
+            return httpx.Response(200, json={"result": "ok"})
         if path.startswith("/api/services/"):
             if seen.mode["slow"]:
                 raise httpx.ReadTimeout("still working", request=request)
@@ -212,3 +222,56 @@ def test_environment_canada_setup(client, configured, hass):
     assert "already set up" in client.post("/api/homeassistant/weather/setup").json()["message"]
     hass.mode["flow"] = {"type": "abort", "reason": "cannot_connect"}
     assert client.post("/api/homeassistant/weather/setup").status_code == 502
+
+
+def test_backups_list_prune_delete_download_and_schedule(client, configured, hass):
+    hass.mode["backups"] = [
+        {"slug": "b1", "name": "Oldest", "date": "2026-10-01T03:00:00Z", "type": "full", "size": 45.2},
+        {"slug": "b3", "name": "Newest", "date": "2026-11-01T03:00:00Z", "type": "full", "size": 52.8},
+        {"slug": "b2", "name": "Middle", "date": "2026-10-15T03:00:00Z", "type": "partial", "size_bytes": 10 * 1024 * 1024},
+    ]
+    listed = client.get("/api/homeassistant/backups").json()["backups"]
+    assert [b["slug"] for b in listed] == ["b3", "b2", "b1"]
+    assert listed[1]["size_mb"] == 10.0
+
+    # Download
+    dl = client.get("/api/homeassistant/backups/b3/download")
+    assert dl.status_code == 200 and dl.content == b"TAR-BYTES"
+    assert client.get("/api/homeassistant/backups/bad;slug/download").status_code == 400
+
+    # Prune keeping 2 newest
+    pruned = client.post("/api/homeassistant/backups/prune", json={"keep_last": 2}).json()
+    assert pruned["deleted"] == ["b1"] and pruned["kept"] == 2
+    assert [b["slug"] for b in client.get("/api/homeassistant/backups").json()["backups"]] == ["b3", "b2"]
+
+    # Delete single backup
+    assert client.delete("/api/homeassistant/backups/b2").status_code == 200
+    assert [b["slug"] for b in client.get("/api/homeassistant/backups").json()["backups"]] == ["b3"]
+
+    # Save backup schedule
+    sched = {"enabled": True, "days": ["sun", "wed"], "time": "04:00", "keep_last": 3}
+    saved = client.put("/api/homeassistant/backups/schedule", json=sched).json()
+    assert saved["backup_schedule"]["enabled"] is True
+    assert saved["backup_schedule"]["days"] == ["wed", "sun"]
+    assert saved["backup_schedule"]["keep_last"] == 3
+
+
+def test_automations_service_and_presets(client, configured, hass):
+    # Triggering and toggling automations is allowed
+    res = client.post("/api/homeassistant/services/automation/trigger",
+                      json={"entity_id": "automation.away_mode_auto_all_off"})
+    assert res.status_code == 200
+    assert hass[-1].url.path == "/api/services/automation/trigger"
+
+    # List and install smart automation presets
+    presets = client.get("/api/homeassistant/automations/presets").json()["presets"]
+    assert len(presets) == 6
+    assert any(p["id"] == "homeorch_alectra_off_peak" for p in presets)
+
+    inst = client.post("/api/homeassistant/automations/presets",
+                       json={"preset_ids": ["homeorch_alectra_off_peak", "homeorch_barrie_weather_alert"]})
+    assert inst.status_code == 200
+    assert inst.json()["installed"] == ["homeorch_alectra_off_peak", "homeorch_barrie_weather_alert"]
+    assert any(r.url.path == "/api/config/automation/config/homeorch_alectra_off_peak" for r in hass)
+    assert any(r.url.path == "/api/services/automation/reload" for r in hass)
+    assert client.post("/api/homeassistant/automations/presets", json={"preset_ids": ["nope"]}).status_code == 400

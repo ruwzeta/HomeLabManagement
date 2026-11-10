@@ -347,12 +347,59 @@ class ModelPullRequest(BaseModel):
 # Home Assistant (HAOS VM on a node)
 # ---------------------------------------------------------------------------
 
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+class HomeAssistantBackupSchedule(BaseModel):
+    enabled: bool = False
+    days: list[Weekday] = ["sun"]
+    time: str = Field(default="03:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    # 0 = keep all; >0 = delete older backups automatically after creating one.
+    keep_last: int = Field(default=5, ge=0, le=100)
+    last_scheduled_at: Optional[str] = None
+
+    @field_validator("days")
+    @classmethod
+    def _unique_days(cls, days: list[Weekday]) -> list[Weekday]:
+        order = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        return [d for d in order if d in set(days)]
+
+
+class HomeAssistantBackup(BaseModel):
+    slug: str
+    name: str
+    date: str = ""
+    type: str = "full"
+    size_mb: float = 0.0
+    compressed: bool = True
+    protected: bool = False
+
+
+class HomeAssistantBackupCreate(BaseModel):
+    name: str = Field(default="", max_length=120)
+
+
+class HomeAssistantPruneRequest(BaseModel):
+    keep_last: int = Field(default=5, ge=1, le=100)
+
+
+class HomeAssistantAutomationPreset(BaseModel):
+    id: str
+    alias: str
+    description: str
+    category: str
+    installed: bool = False
+    entity_id: Optional[str] = None
+    state: Optional[str] = None
+
+
 class HomeAssistantConfig(BaseModel):
     node_id: Optional[str] = None
     vm_name: str = Field(default="haos", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     url: str = Field(default="", pattern=r"^(https?://[^\s/?#]+/?)?$", description="e.g. http://10.0.0.178")
     # Long-lived access token (HA profile -> Security). Write-only: never returned by the API.
     token: Optional[str] = None
+    backup_schedule: HomeAssistantBackupSchedule = HomeAssistantBackupSchedule()
 
 
 class HomeAssistantConfigPublic(HomeAssistantConfig):

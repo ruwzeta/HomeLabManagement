@@ -16,10 +16,30 @@ import {
   Cpu,
   MemoryStick,
   Usb,
+  Download,
+  Trash2,
+  Calendar,
 } from 'lucide-react';
 import { api } from '../api';
 import { HomeAssistantDashboard } from './HomeAssistantDashboard';
-import type { HomeAssistantConfig, HomeAssistantStatus, HomeAssistantUsbDevice, HomeAssistantVmAction, Node } from '../types';
+import type {
+  HomeAssistantBackup,
+  HomeAssistantBackupSchedule,
+  HomeAssistantConfig,
+  HomeAssistantStatus,
+  HomeAssistantUsbDevice,
+  HomeAssistantVmAction,
+  Node,
+  Weekday,
+} from '../types';
+
+const WEEKDAYS: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const DEFAULT_SCHEDULE: HomeAssistantBackupSchedule = {
+  enabled: false,
+  days: ['sun'],
+  time: '03:30',
+  keep_last: 5,
+};
 
 const REFRESH_MS = 15000;
 
@@ -268,12 +288,271 @@ export const HomeAssistant: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
             </div>
           </section>
 
+          {ha?.reachable && cfg && (
+            <BackupsCard
+              cfg={cfg}
+              onConfigChange={setCfg}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          )}
+
           {ha?.reachable && cfg?.url && <HomeAssistantDashboard haUrl={cfg.url} onError={setError} onNotice={setNotice} />}
 
           <UsbCard busy={busy} run={run} />
         </div>
       )}
     </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+
+const BackupsCard: React.FC<{
+  cfg: HomeAssistantConfig;
+  onConfigChange: (cfg: HomeAssistantConfig) => void;
+  onError: (msg: string | null) => void;
+  onNotice: (msg: string | null) => void;
+}> = ({ cfg, onConfigChange, onError, onNotice }) => {
+  const [backups, setBackups] = useState<HomeAssistantBackup[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [sched, setSched] = useState<HomeAssistantBackupSchedule>(cfg.backup_schedule || DEFAULT_SCHEDULE);
+
+  useEffect(() => {
+    setSched(cfg.backup_schedule || DEFAULT_SCHEDULE);
+  }, [cfg.backup_schedule]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setListError(null);
+    try {
+      setBackups((await api.getHomeAssistantBackups()).backups);
+    } catch (err: any) {
+      setListError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const totalSize = (backups || []).reduce((acc, b) => acc + (b.size_mb || 0), 0);
+
+  const toggleDay = (d: Weekday) => {
+    const next = sched.days.includes(d) ? sched.days.filter((x) => x !== d) : [...sched.days, d];
+    setSched({ ...sched, days: WEEKDAYS.filter((w) => next.includes(w)) });
+  };
+
+  const createBackup = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    setBusy('create');
+    onError(null);
+    try {
+      const res = await api.createHomeAssistantBackup(newName.trim());
+      onNotice(res.message);
+      setNewName('');
+      await load();
+    } catch (err: any) {
+      onError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const deleteBackup = async (b: HomeAssistantBackup) => {
+    if (!confirm(`Delete backup "${b.name}" (${b.slug}) from Home Assistant?`)) return;
+    setBusy(`del:${b.slug}`);
+    onError(null);
+    try {
+      const res = await api.deleteHomeAssistantBackup(b.slug);
+      onNotice(res.message);
+      await load();
+    } catch (err: any) {
+      onError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const pruneBackups = async () => {
+    const keep = Math.max(1, sched.keep_last || 5);
+    if (!confirm(`Keep the ${keep} newest Home Assistant backups and delete older ones?`)) return;
+    setBusy('prune');
+    onError(null);
+    try {
+      const res = await api.pruneHomeAssistantBackups(keep);
+      onNotice(res.message);
+      await load();
+    } catch (err: any) {
+      onError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveSchedule = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    setBusy('schedule');
+    onError(null);
+    try {
+      const saved = await api.saveHomeAssistantBackupSchedule(sched);
+      onConfigChange(saved);
+      onNotice('Saved Home Assistant backup schedule.');
+      setShowSchedule(false);
+    } catch (err: any) {
+      onError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section className={`${card} lg:col-span-2`}>
+      <div className={cardHeader}>
+        <div className="flex items-center gap-3">
+          <h2 className={cardTitle}>Home Assistant Backups</h2>
+          {backups && (
+            <span className="text-xs text-gray-400 font-mono">
+              {backups.length} snapshot{backups.length === 1 ? '' : 's'} · {totalSize.toFixed(1)} MB
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setShowSchedule((v) => !v)} className={btnNeutral}>
+            <Calendar className="w-3.5 h-3.5" />
+            {sched.enabled ? `Scheduled (${sched.time})` : 'Schedule & retention'}
+          </button>
+          {backups && backups.length > Math.max(1, sched.keep_last || 5) && (
+            <button onClick={pruneBackups} disabled={!!busy} className={btnNeutral}>
+              {busy === 'prune' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+              Keep last {Math.max(1, sched.keep_last || 5)}
+            </button>
+          )}
+          <button onClick={load} disabled={loading} className={btnNeutral}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+        </div>
+      </div>
+
+      <div className="p-5 space-y-4">
+        <form onSubmit={createBackup} className="flex flex-wrap items-center gap-2">
+          <input
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Optional backup label (e.g. Pre-upgrade snapshot)"
+            aria-label="Backup name"
+            className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg bg-dark-900 border border-dark-600 text-xs text-gray-200 focus:outline-none focus:border-cyan-500"
+          />
+          <button type="submit" disabled={!!busy} className={btnPrimary}>
+            {busy === 'create' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <DatabaseBackup className="w-3.5 h-3.5" />}
+            Create full backup
+          </button>
+        </form>
+
+        {showSchedule && (
+          <form onSubmit={saveSchedule} className="p-4 rounded-xl bg-dark-900 border border-dark-700 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-gray-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sched.enabled}
+                  onChange={(e) => setSched({ ...sched, enabled: e.target.checked })}
+                  className="accent-cyan-400"
+                />
+                Enable automatic scheduled backups
+              </label>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-1.5 text-xs text-gray-400">
+                  Time
+                  <input
+                    type="time"
+                    value={sched.time}
+                    onChange={(e) => setSched({ ...sched, time: e.target.value })}
+                    className="px-2 py-1 rounded bg-dark-800 border border-dark-600 text-xs text-gray-200"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-gray-400">
+                  Keep last
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={sched.keep_last}
+                    onChange={(e) => setSched({ ...sched, keep_last: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                    className="w-16 px-2 py-1 rounded bg-dark-800 border border-dark-600 text-xs text-gray-200"
+                  />
+                </label>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {WEEKDAYS.map((d) => {
+                  const active = sched.days.includes(d);
+                  return (
+                    <button
+                      type="button"
+                      key={d}
+                      onClick={() => toggleDay(d)}
+                      className={`px-2.5 py-1 rounded-lg text-xs border uppercase ${
+                        active
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                          : 'bg-dark-800 text-gray-400 border-dark-600'
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  );
+                })}
+              </div>
+              <button type="submit" disabled={busy === 'schedule'} className={btnPrimary}>
+                {busy === 'schedule' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Save schedule
+              </button>
+            </div>
+          </form>
+        )}
+
+        {listError && <p className="text-xs text-amber-300">{listError}</p>}
+        {backups?.length === 0 && <p className="text-sm text-gray-400">No backups stored on Home Assistant yet.</p>}
+        {backups && backups.length > 0 && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {backups.map((b) => (
+              <div key={b.slug} className="flex items-center gap-3 p-3 rounded-xl bg-dark-900 border border-dark-700">
+                <DatabaseBackup className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm text-gray-200 truncate">{b.name}</div>
+                  <div className="text-xs text-gray-500 font-mono truncate">
+                    {b.date ? b.date.slice(0, 16).replace('T', ' ') : b.slug} · {b.type} · {b.size_mb.toFixed(1)} MB
+                    {b.protected ? ' · encrypted' : ''}
+                  </div>
+                </div>
+                <a
+                  href={api.homeAssistantBackupDownloadUrl(b.slug)}
+                  className={btnNeutral}
+                  title={`Download ${b.name}`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  disabled={!!busy}
+                  onClick={() => deleteBackup(b)}
+                  className={btnDanger}
+                  title={`Delete ${b.name}`}
+                >
+                  {busy === `del:${b.slug}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
   );
 };
 

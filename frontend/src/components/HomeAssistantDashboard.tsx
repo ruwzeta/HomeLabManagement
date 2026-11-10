@@ -17,9 +17,11 @@ import {
   Search,
   Plus,
   CloudSun,
+  Workflow,
+  Check,
 } from 'lucide-react';
 import { api } from '../api';
-import type { HomeAssistantEntity } from '../types';
+import type { HomeAssistantAutomationPreset, HomeAssistantEntity } from '../types';
 
 const REFRESH_MS = 5000;
 const OFF = new Set(['off', 'unavailable', 'unknown', 'idle', 'standby']);
@@ -120,6 +122,7 @@ export const HomeAssistantDashboard: React.FC<{ haUrl: string; onError: (msg: st
   const by = (...domains: string[]) => shown.filter((e) => domains.includes(e.domain));
   const media = by('media_player');
   const toggles = by('light', 'switch', 'fan', 'input_boolean');
+  const automations = by('automation');
   const actions = by('scene', 'script');
   const sensors = by('sensor', 'binary_sensor').filter((e) => e.state !== 'unavailable');
   const weather = by('weather');
@@ -249,6 +252,15 @@ export const HomeAssistantDashboard: React.FC<{ haUrl: string; onError: (msg: st
         </section>
       )}
 
+      <AutomationsSection
+        automations={automations}
+        busy={busy}
+        callFor={callFor}
+        onError={onError}
+        onNotice={onNotice}
+        onReload={load}
+      />
+
       {actions.length > 0 && (
         <section className={card}>
           <div className={cardHeader}>
@@ -296,6 +308,167 @@ export const HomeAssistantDashboard: React.FC<{ haUrl: string; onError: (msg: st
 };
 
 // ---------------------------------------------------------------------------
+
+const AutomationsSection: React.FC<{
+  automations: HomeAssistantEntity[];
+  busy: string | null;
+  callFor: (entity_id: string) => Call;
+  onError: (msg: string) => void;
+  onNotice: (msg: string) => void;
+  onReload: () => Promise<void>;
+}> = ({ automations, busy, callFor, onError, onNotice, onReload }) => {
+  const [openPresets, setOpenPresets] = useState(false);
+  const [presets, setPresets] = useState<HomeAssistantAutomationPreset[] | null>(null);
+  const [installing, setInstalling] = useState<string | null>(null);
+
+  const loadPresets = useCallback(async () => {
+    try {
+      setPresets((await api.getHomeAssistantAutomationPresets()).presets);
+    } catch (err: any) {
+      onError(err.message);
+    }
+  }, [onError]);
+
+  const togglePresets = () => {
+    const next = !openPresets;
+    setOpenPresets(next);
+    if (next && !presets) loadPresets();
+  };
+
+  const installPreset = async (ids: string[], key: string) => {
+    setInstalling(key);
+    try {
+      const res = await api.installHomeAssistantAutomationPresets(ids);
+      onNotice(res.message);
+      await Promise.all([loadPresets(), onReload()]);
+    } catch (err: any) {
+      onError(err.message);
+    } finally {
+      setInstalling(null);
+    }
+  };
+
+  return (
+    <section className={card}>
+      <div className={cardHeader}>
+        <div className="flex items-center gap-2">
+          <h2 className={cardTitle}>Automations</h2>
+          <span className="text-xs text-gray-500 font-mono">{automations.length}</span>
+        </div>
+        <button onClick={togglePresets} className={btnPrimary}>
+          <Workflow className="w-3.5 h-3.5" /> Smart automations
+        </button>
+      </div>
+
+      <div className="p-5 space-y-4">
+        {openPresets && (
+          <div className="p-4 rounded-xl bg-dark-900 border border-dark-700 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-medium text-gray-200">Curated Homelab Automations</div>
+                <div className="text-xs text-gray-400">
+                  Built for your Alectra TOU rates, Barrie Environment Canada weather, Govee climate, presence and Canon printer.
+                </div>
+              </div>
+              <button
+                disabled={!!installing}
+                onClick={() => installPreset([], 'all')}
+                className={btnPrimary}
+              >
+                {installing === 'all' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                Install all 6
+              </button>
+            </div>
+
+            {!presets ? (
+              <div className="flex items-center gap-2 text-xs text-gray-400 py-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading presets…
+              </div>
+            ) : (
+              <div className="grid gap-2 md:grid-cols-2">
+                {presets.map((p) => (
+                  <div key={p.id} className="p-3 rounded-lg bg-dark-800 border border-dark-700 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+                          {p.category}
+                        </span>
+                        <span className="text-xs font-medium text-gray-200 truncate">{p.alias}</span>
+                      </div>
+                      <p className="text-xs text-gray-400">{p.description}</p>
+                    </div>
+                    <button
+                      disabled={!!installing}
+                      onClick={() => installPreset([p.id], p.id)}
+                      className={p.installed ? btnNeutral : btnPrimary}
+                    >
+                      {installing === p.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : p.installed ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      {p.installed ? 'Update' : 'Install'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {automations.length === 0 ? (
+          <p className="text-sm text-gray-400">
+            No automations found. Click <span className="text-gray-200">Smart automations</span> above to install curated automations
+            for Alectra off-peak alerts, Barrie weather warnings, sunset lighting, away mode, and low battery/ink alerts.
+          </p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {automations.map((e) => {
+              const on = e.state === 'on';
+              const call = callFor(e.entity_id);
+              const last = e.attributes.last_triggered;
+              return (
+                <div
+                  key={e.entity_id}
+                  className={`p-3 rounded-xl border flex items-center gap-3 ${
+                    on ? 'bg-cyan-500/5 border-cyan-500/30' : 'bg-dark-900 border-dark-700'
+                  }`}
+                >
+                  <button
+                    disabled={busy === e.entity_id || e.state === 'unavailable'}
+                    onClick={() => call('automation', 'toggle')}
+                    className="flex-1 min-w-0 text-left disabled:opacity-50"
+                    aria-pressed={on}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Workflow className={`w-4 h-4 flex-shrink-0 ${on ? 'text-cyan-300' : 'text-gray-500'}`} />
+                      <span className="text-sm text-gray-200 truncate">{e.name}</span>
+                    </div>
+                    <div className="text-[11px] text-gray-500 mt-0.5 truncate">
+                      {e.state}
+                      {last ? ` · ran ${String(last).slice(0, 16).replace('T', ' ')}` : ''}
+                    </div>
+                  </button>
+                  <button
+                    disabled={busy === e.entity_id}
+                    onClick={() => call('automation', 'trigger')}
+                    className={btnNeutral}
+                    title={`Run ${e.name} now`}
+                  >
+                    {busy === e.entity_id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                    Run
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};
 
 const MediaCard: React.FC<{ entity: HomeAssistantEntity; haUrl: string; busy: boolean; call: Call }> = ({
   entity: e,

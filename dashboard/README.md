@@ -31,3 +31,10 @@ The section was saved through the dashboard editor without restarting Home Assis
 ## F1 Race Replay
 
 `home-f1-replay.yaml` is a Webpage card for the Sports view that shows [F1 Race Replay](https://github.com/IAmTomShaw/f1-race-replay). That project is a desktop app, so `services/f1-race-replay/` runs it in a container on a LAN machine and serves its screen as a web page (noVNC on port 6080). Start the container first, then add the card with that machine's LAN IP. The card works when Home Assistant is opened over `http`; browsers block it inside an `https` dashboard.
+
+## Weather & Barrie Cleanup, Automations, and Backups
+
+- `home-barrie-weather.yaml` replaces the 29 raw Environment Canada Barrie tiles and separate forecast card with conditional alert banners (`sensor.barrie_warnings`, `sensor.barrie_watches`, `sensor.barrie_advisories`, `sensor.barrie_statements`), the daily forecast, and 6 essential Barrie condition tiles (temperature, condition, precipitation chance, AQHI, UV index, wind speed).
+- `automations.yaml` defines 6 curated smart automations tailored to the homelab's entities (`homeorch_alectra_off_peak`, `homeorch_barrie_weather_alert`, `homeorch_sunset_welcome_lights`, `homeorch_away_all_off`, `homeorch_low_battery_and_ink`, `homeorch_workspace_comfort`). They can also be installed directly from HomeOrch (**Home Assistant → Automations → Smart automations**).
+- `home-automations.yaml` adds an **Automations & Backups** section to the Home view with toggle tiles for the 6 automations and a one-tap **Create Full HA Backup** button.
+- `home-complete.yaml` is the full unified Lovelace configuration (`Home`, `Coffee`, and `Gaming` views) with relative view navigation (`coffee`, `gaming`). Run `python dashboard/check_dashboard.py` to validate all dashboard and automation files offline.

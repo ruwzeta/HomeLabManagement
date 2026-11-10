@@ -20,6 +20,9 @@ import type {
   DevServerProfile,
   DevServerProfileInput,
   HomeAssistantConfig,
+  HomeAssistantBackup,
+  HomeAssistantBackupSchedule,
+  HomeAssistantAutomationPreset,
   HomeAssistantStatus,
   HomeAssistantVmAction,
   HomeAssistantUsbDevice,
@@ -318,7 +321,35 @@ export const api = {
   getHomeAssistantUsb: () => json<{ devices: HomeAssistantUsbDevice[] }>('/homeassistant/usb'),
   homeAssistantUsbAction: (usbId: string, action: 'attach' | 'detach') =>
     json<{ message: string }>(`/homeassistant/usb/${enc(usbId)}/${action}`, { method: 'POST' }),
-  createHomeAssistantBackup: () => json<{ message: string }>('/homeassistant/backups', { method: 'POST' }),
+  getHomeAssistantBackups: () => json<{ backups: HomeAssistantBackup[] }>('/homeassistant/backups'),
+  createHomeAssistantBackup: (name = '') =>
+    json<{ message: string }>('/homeassistant/backups', {
+      method: 'POST',
+      body: JSON.stringify(name ? { name } : {}),
+    }),
+  deleteHomeAssistantBackup: (slug: string) =>
+    json<{ message: string }>(`/homeassistant/backups/${enc(slug)}`, { method: 'DELETE' }),
+  pruneHomeAssistantBackups: (keepLast: number) =>
+    json<{ deleted: string[]; kept: number; message: string }>('/homeassistant/backups/prune', {
+      method: 'POST',
+      body: JSON.stringify({ keep_last: keepLast }),
+    }),
+  saveHomeAssistantBackupSchedule: (schedule: HomeAssistantBackupSchedule) =>
+    json<HomeAssistantConfig>('/homeassistant/backups/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(schedule),
+    }),
+  homeAssistantBackupDownloadUrl(slug: string): string {
+    const token = getToken();
+    return `${API_BASE}/homeassistant/backups/${enc(slug)}/download${token ? `?token=${enc(token)}` : ''}`;
+  },
+  getHomeAssistantAutomationPresets: () =>
+    json<{ presets: HomeAssistantAutomationPreset[] }>('/homeassistant/automations/presets'),
+  installHomeAssistantAutomationPresets: (presetIds: string[] = []) =>
+    json<{ installed: string[]; message: string }>('/homeassistant/automations/presets', {
+      method: 'POST',
+      body: JSON.stringify({ preset_ids: presetIds }),
+    }),
   getHomeAssistantEntities: () => json<{ entities: HomeAssistantEntity[] }>('/homeassistant/entities'),
   callHomeAssistantService: (domain: string, service: string, data: Record<string, unknown>) =>
     json<{ message: string }>(`/homeassistant/services/${enc(domain)}/${enc(service)}`, { method: 'POST', body: JSON.stringify(data) }),

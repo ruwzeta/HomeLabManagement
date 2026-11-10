@@ -337,6 +337,34 @@ export interface DevServersResponse {
 }
 
 // Home Assistant OS VM
+export interface HomeAssistantBackupSchedule {
+  enabled: boolean;
+  days: Weekday[];
+  time: string;
+  keep_last: number;
+  last_scheduled_at?: string | null;
+}
+
+export interface HomeAssistantBackup {
+  slug: string;
+  name: string;
+  date: string;
+  type: string;
+  size_mb: number;
+  compressed: boolean;
+  protected: boolean;
+}
+
+export interface HomeAssistantAutomationPreset {
+  id: string;
+  alias: string;
+  description: string;
+  category: string;
+  installed: boolean;
+  entity_id: string | null;
+  state: string | null;
+}
+
 export interface HomeAssistantConfig {
   node_id: string | null;
   vm_name: string;
@@ -344,6 +372,7 @@ export interface HomeAssistantConfig {
   /** Write-only: send a new token to replace it, or leave empty to keep the saved one. */
   token?: string | null;
   has_token?: boolean;
+  backup_schedule?: HomeAssistantBackupSchedule;
 }
 
 export type HomeAssistantVmAction = 'start' | 'shutdown' | 'reboot' | 'destroy';
@@ -485,6 +514,8 @@ export interface HomeAssistantEntity {
     humidity?: number;
     wind_speed?: number;
     wind_speed_unit?: string;
+    last_triggered?: string | null;
+    mode?: string;
   };
 }
 

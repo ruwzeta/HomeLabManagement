@@ -1,0 +1,681 @@
+title: Home
+views:
+  - title: Home
+    path: home
+    icon: mdi:home
+    type: sections
+    max_columns: 3
+    badges:
+      - type: entity
+        entity: sensor.workspace_thermometer_temperature
+        name: Indoor
+        show_name: true
+      - type: entity
+        entity: sensor.workspace_thermometer_humidity
+        name: Humidity
+        show_name: true
+      - type: entity
+        entity: weather.forecast_home
+        name: Outside
+        show_name: true
+      - type: entity
+        entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_active_peak
+        name: Electricity
+        show_name: true
+      - type: entity
+        entity: sensor.sun_next_setting
+        name: Sunset
+        show_name: true
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Quick actions
+            icon: mdi:gesture-tap-button
+          - type: picture
+            image: /local/home-style/home-banner.jpg
+            alt_text: A cozy living room with warm lamplight and blue evening light
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            grid_options:
+              columns: full
+          - type: button
+            entity: script.movie_night
+            name: Movie night
+            icon: mdi:movie-open
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: script.turn_on
+              target:
+                entity_id: script.movie_night
+            grid_options:
+              columns: 6
+              rows: 2
+          - type: button
+            entity: script.all_off
+            name: All off
+            icon: mdi:power
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: script.turn_on
+              target:
+                entity_id: script.all_off
+            grid_options:
+              columns: 6
+              rows: 2
+      - type: grid
+        cards:
+          - type: heading
+            heading: Pixel 10 Pro
+            icon: mdi:cellphone
+          - type: tile
+            entity: sensor.pixel_10_pro_battery_level
+            name: Battery
+          - type: tile
+            entity: sensor.pixel_10_pro_battery_state
+            name: Charging status
+            icon: mdi:battery-charging
+          - type: tile
+            entity: sensor.pixel_10_pro_network_type
+            name: Connection
+            icon: mdi:network
+          - type: tile
+            entity: device_tracker.pixel_10_pro
+            name: GPS location
+            icon: mdi:map-marker
+          - type: markdown
+            content: |-
+              **Last reported address**
+
+              {{ states('sensor.pixel_10_pro_geocoded_location') }}
+
+              Updated {{ relative_time(states.sensor.pixel_10_pro_geocoded_location.last_updated) }} ago.
+            grid_options:
+              columns: full
+          - type: map
+            entities:
+              - entity: device_tracker.pixel_10_pro
+                name: Pixel 10 Pro
+            default_zoom: 15
+            visibility:
+              - condition: state
+                entity: device_tracker.pixel_10_pro
+                state_not:
+                  - unknown
+                  - unavailable
+            grid_options:
+              columns: full
+              rows: 5
+      - type: grid
+        cards:
+          - type: heading
+            heading: Explore
+            icon: mdi:compass-outline
+          - type: vertical-stack
+            grid_options:
+              columns: 6
+            cards:
+              - type: picture
+                image: /local/home-style/coffee-brunch.jpg
+                alt_text: Open Coffee and food ideas
+                tap_action:
+                  action: navigate
+                  navigation_path: coffee
+                hold_action:
+                  action: none
+              - type: button
+                name: Coffee & food
+                show_icon: false
+                show_state: false
+                tap_action:
+                  action: navigate
+                  navigation_path: coffee
+                hold_action:
+                  action: none
+          - type: vertical-stack
+            grid_options:
+              columns: 6
+            cards:
+              - type: picture
+                image: /local/home-style/gaming-lounge.jpg
+                alt_text: 'Open Gaming: Steam, PlayStation and Dota 2'
+                tap_action:
+                  action: navigate
+                  navigation_path: gaming
+                hold_action:
+                  action: none
+              - type: button
+                name: Gaming
+                show_icon: false
+                show_state: false
+                tap_action:
+                  action: navigate
+                  navigation_path: gaming
+                hold_action:
+                  action: none
+      - type: grid
+        cards:
+          - type: heading
+            heading: Sports
+            icon: mdi:basketball
+          - type: iframe
+            url: /local/sports.html?v=1
+            aspect_ratio: 130%
+            grid_options:
+              columns: 12
+              rows: 10
+      - type: grid
+        visibility:
+          - condition: state
+            entity: media_player.ruwindhus_living_room_tv
+            state_not:
+              - 'off'
+              - unavailable
+        cards:
+          - type: heading
+            heading: Living room TV
+            icon: mdi:cast
+          - type: media-control
+            entity: media_player.ruwindhus_living_room_tv
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Lights
+            icon: mdi:lightbulb-group
+          - type: tile
+            entity: light.bedroom_side_light
+            name: Bedroom side light
+            features:
+              - type: light-brightness
+              - type: light-color-temp
+              - type: light-color-favorites
+            grid_options:
+              columns: full
+          - type: tile
+            entity: light.den_light_bulb
+            name: Den light
+            features:
+              - type: light-brightness
+              - type: light-color-temp
+              - type: light-color-favorites
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Climate
+            icon: mdi:thermometer
+          - type: tile
+            entity: sensor.h5179_d418_battery
+            name: Thermometer battery low
+            icon: mdi:battery-alert
+            color: red
+            visibility:
+              - condition: numeric_state
+                entity: sensor.h5179_d418_battery
+                below: 20
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.workspace_thermometer_temperature
+            name: Temperature
+          - type: tile
+            entity: sensor.workspace_thermometer_humidity
+            name: Humidity
+          - type: history-graph
+            title: Last 24 hours
+            hours_to_show: 24
+            entities:
+              - entity: sensor.workspace_thermometer_temperature
+                name: Temperature
+              - entity: sensor.workspace_thermometer_humidity
+                name: Humidity
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Electricity
+            icon: mdi:transmission-tower
+          - type: tile
+            entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_current_all_in_rate
+            name: Now (all-in)
+            icon: mdi:currency-usd
+          - type: tile
+            entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_active_peak
+            name: Period
+            icon: mdi:clock-outline
+          - type: tile
+            entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_next_peak
+            name: Next period
+            icon: mdi:clock-fast
+          - type: tile
+            entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_next_peak_starts
+            name: Changes at
+            icon: mdi:timer-sand
+          - type: entities
+            title: Time-of-Use rates
+            entities:
+              - entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_off_peak_rate
+                name: Off-peak
+              - entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_mid_peak_rate
+                name: Mid-peak
+              - entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_on_peak_rate
+                name: On-peak
+            grid_options:
+              columns: full
+          - type: history-graph
+            title: Rate, last 24 hours
+            hours_to_show: 24
+            entities:
+              - entity: sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_current_rate
+                name: Rate
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Weather & Barrie
+            icon: mdi:weather-partly-cloudy
+          - type: tile
+            entity: sensor.barrie_warnings
+            name: Weather Warning
+            icon: mdi:alert-octagon
+            color: red
+            visibility:
+              - condition: state
+                entity: sensor.barrie_warnings
+                state_not:
+                  - '0'
+                  - unknown
+                  - unavailable
+                  - none
+                  - None
+                  - ''
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.barrie_watches
+            name: Weather Watch
+            icon: mdi:weather-lightning-rainy
+            color: deep-orange
+            visibility:
+              - condition: state
+                entity: sensor.barrie_watches
+                state_not:
+                  - '0'
+                  - unknown
+                  - unavailable
+                  - none
+                  - None
+                  - ''
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.barrie_advisories
+            name: Weather Advisory
+            icon: mdi:alert
+            color: amber
+            visibility:
+              - condition: state
+                entity: sensor.barrie_advisories
+                state_not:
+                  - '0'
+                  - unknown
+                  - unavailable
+                  - none
+                  - None
+                  - ''
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.barrie_statements
+            name: Special Weather Statement
+            icon: mdi:information-outline
+            color: blue
+            visibility:
+              - condition: state
+                entity: sensor.barrie_statements
+                state_not:
+                  - '0'
+                  - unknown
+                  - unavailable
+                  - none
+                  - None
+                  - ''
+            grid_options:
+              columns: full
+          - type: weather-forecast
+            entity: weather.forecast_home
+            forecast_type: daily
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.barrie_temperature
+            name: Barrie Temp
+            icon: mdi:thermometer
+          - type: tile
+            entity: sensor.barrie_current_condition
+            name: Condition
+            icon: mdi:weather-cloudy
+          - type: tile
+            entity: sensor.barrie_chance_of_precipitation
+            name: Precip Chance
+            icon: mdi:weather-rainy
+          - type: tile
+            entity: sensor.barrie_aqhi
+            name: Air Quality (AQHI)
+            icon: mdi:air-filter
+          - type: tile
+            entity: sensor.barrie_uv_index
+            name: UV Index
+            icon: mdi:weather-sunny-alert
+          - type: tile
+            entity: sensor.barrie_wind_speed
+            name: Wind Speed
+            icon: mdi:weather-windy
+      - type: grid
+        cards:
+          - type: heading
+            heading: Automations & Backups
+            icon: mdi:robot-happy-outline
+          - type: tile
+            entity: automation.alectra_tou_off_peak_on_peak_alerts
+            name: Alectra Off-Peak Alerts
+            icon: mdi:transmission-tower-import
+          - type: tile
+            entity: automation.barrie_weather_warning_air_quality_alert
+            name: Barrie Weather Alerts
+            icon: mdi:weather-lightning-rainy
+          - type: tile
+            entity: automation.sunset_evening_arrival_warm_lighting
+            name: Sunset Warm Lighting
+            icon: mdi:weather-sunset
+          - type: tile
+            entity: automation.away_mode_auto_all_off
+            name: Away Auto All-Off
+            icon: mdi:home-export-outline
+          - type: tile
+            entity: automation.low_battery_canon_printer_ink_guard
+            name: Battery & Ink Guard
+            icon: mdi:battery-heart-variant
+          - type: tile
+            entity: automation.workspace_climate_humidity_guard
+            name: Workspace Comfort
+            icon: mdi:thermometer-check
+          - type: button
+            name: Create Full HA Backup
+            icon: mdi:database-export-outline
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: hassio.backup_full
+            grid_options:
+              columns: full
+              rows: 2
+      - type: grid
+        cards:
+          - type: heading
+            heading: Shopping list
+            icon: mdi:cart
+          - type: todo-list
+            entity: todo.shopping_list
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Family
+            heading_style: title
+          - type: tile
+            entity: person.ruwi
+          - type: tile
+            entity: person.sathya
+      - type: grid
+        cards:
+          - type: heading
+            heading: Canon TS3420
+          - type: tile
+            entity: sensor.canon_ts3420_black
+          - type: tile
+            entity: sensor.canon_ts3420
+          - type: tile
+            entity: sensor.canon_ts3420_color
+            name: Colour ink
+            icon: mdi:palette
+            color: pink
+    header:
+      card:
+        type: markdown
+        text_only: true
+        content: |-
+          # Home
+          Make yourself at home.
+      layout: responsive
+      badges_position: bottom
+  - type: sections
+    max_columns: 2
+    title: ☕ Coffee
+    path: coffee
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: ☕ Coffee
+            heading_style: title
+          - type: markdown
+            content: >-
+              {{ states('sensor.daily_coffee_idea') }}
+
+
+              ---
+
+              **A new idea every day at 9:00 a.m.**
+
+
+              Use espresso, strong brewed coffee or instant coffee. Milk and
+              sweetness are up to you.
+
+
+              *14 ideas, rotating daily · Toronto time*
+      - type: grid
+        cards:
+          - type: heading
+            heading: Food ideas
+            icon: mdi:food
+            grid_options:
+              columns: full
+          - type: picture
+            image: /local/home-style/coffee-brunch.jpg
+            alt_text: >-
+              Coffee, toast, fresh berries and a croissant on a sunny breakfast
+              table
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            grid_options:
+              columns: full
+          - type: markdown
+            grid_options:
+              columns: full
+            content: |-
+              {% set ideas = [
+                {
+                  'title': 'Avocado & egg toast',
+                  'time': '10 minutes',
+                  'ingredients': '1 slice bread, 1/2 avocado, 1 egg, 1 tsp oil, salt and pepper.',
+                  'steps': 'Toast the bread and mash the avocado onto it. Heat the oil in a pan and fry the egg until the white and yolk are firm. Add the egg, season and serve.'
+                },
+                {
+                  'title': 'Berry overnight oats',
+                  'time': '5 minutes, plus overnight chilling',
+                  'ingredients': '1/2 cup rolled oats, 1/2 cup milk, 1/4 cup plain yogurt and 1/2 cup washed berries.',
+                  'steps': 'Stir the oats, milk and yogurt in a covered jar. Refrigerate overnight. Stir again in the morning and top with the berries.'
+                },
+                {
+                  'title': 'Hummus & crunchy veg wrap',
+                  'time': '10 minutes',
+                  'ingredients': '1 large tortilla, 1/4 cup hummus, 1/2 cup sliced cucumber, 1/2 sliced bell pepper and a handful of washed spinach.',
+                  'steps': 'Wash and slice the vegetables. Spread hummus over the tortilla, add the vegetables and spinach, then fold in the sides and roll tightly.'
+                },
+                {
+                  'title': 'Tomato grilled cheese',
+                  'time': '10 minutes',
+                  'ingredients': '2 slices bread, 2 slices cheddar, 1 small washed tomato and 1 tsp butter.',
+                  'steps': 'Slice the tomato and pat it dry. Sandwich it with the cheese between the bread and butter the outside. Cook in a pan over medium-low heat for 3-4 minutes per side, until golden and the cheese has melted.'
+                },
+                {
+                  'title': 'Fruit & granola yogurt bowl',
+                  'time': '5 minutes',
+                  'ingredients': '3/4 cup plain yogurt, 1/2 cup washed berries or sliced fruit and 1/4 cup granola.',
+                  'steps': 'Spoon the yogurt into a bowl. Add the fruit and scatter the granola over it just before eating so it stays crunchy.'
+                },
+                {
+                  'title': 'Tomato & mozzarella toast',
+                  'time': '10 minutes',
+                  'ingredients': '2 slices bread, 1 small washed tomato, 60 g mozzarella, a few washed basil leaves and 1 tsp olive oil.',
+                  'steps': 'Toast the bread. Slice the tomato and mozzarella and arrange them on top. Broil on an oven-safe tray for 2-3 minutes, watching closely, until the cheese melts. Finish with basil and olive oil.'
+                },
+                {
+                  'title': 'Banana oat pancakes',
+                  'time': '15 minutes',
+                  'ingredients': '1 ripe banana, 1 egg, 1/3 cup quick oats, a pinch of cinnamon and 1 tsp oil.',
+                  'steps': 'Mash the banana, beat in the egg, then stir in the oats and cinnamon. Rest for 3 minutes. Heat the oil in a pan over medium-low heat. Cook small pancakes for 2-3 minutes per side, until firm and fully cooked through.'
+                }
+              ] %}
+              {% set idea = ideas[(now() - timedelta(hours=9)).weekday()] %}
+              ## {{ idea.title }}
+
+              *About {{ idea.time }} · Serves 1*
+
+              **Ingredients**
+
+              {{ idea.ingredients }}
+
+              **Make it**
+
+              {{ idea.steps }}
+
+              ---
+              *A new idea every day at 9:00 a.m. · Seven ideas, rotating weekly*
+    header:
+      card:
+        type: markdown
+        text_only: true
+        content: |-
+          # Coffee & food
+          Today's coffee and a simple bite to eat.
+      layout: responsive
+  - type: sections
+    max_columns: 3
+    title: Gaming
+    path: gaming
+    icon: mdi:youtube-gaming
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: The gaming corner
+            icon: mdi:controller
+          - type: picture
+            image: /local/home-style/gaming-lounge.jpg
+            alt_text: A cozy gaming desk with a controller and softly lit monitor
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Steam & PlayStation
+            icon: mdi:controller
+          - type: media-control
+            entity: media_player.playstation_5
+            visibility:
+              - condition: state
+                entity: media_player.playstation_5
+                state_not:
+                  - 'off'
+                  - unavailable
+            grid_options:
+              columns: full
+          - type: markdown
+            content: >-
+              {% set g = state_attr('sensor.the_ruler_has_arrived', 'game') %}{%
+              if g %}**Playing on Steam:** {{ g }}
+
+
+              {% set img = state_attr('sensor.the_ruler_has_arrived',
+              'game_image_header') %}{% if img %}![{{ g }}]({{ img }}){% endif
+              %}{% endif %}
+            visibility:
+              - condition: state
+                entity: sensor.the_ruler_has_arrived_now_playing
+                state_not:
+                  - unknown
+                  - unavailable
+                  - ''
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.the_ruler_has_arrived
+            name: Steam
+            icon: mdi:steam
+          - type: tile
+            entity: sensor.donsamma97_online_status
+            name: PSN
+            icon: mdi:sony-playstation
+          - type: tile
+            entity: sensor.donsamma97_trophy_level
+            name: Trophy level
+            icon: mdi:trophy
+          - type: tile
+            entity: binary_sensor.donsamma97_subscribed_to_playstation_plus
+            name: PS Plus
+      - type: grid
+        cards:
+          - type: vertical-stack
+            cards:
+              - type: heading
+                heading: Dota 2
+                heading_style: subtitle
+              - type: glance
+                show_name: true
+                show_icon: false
+                columns: 4
+                entities:
+                  - entity: sensor.dota_2_rank
+                    name: Rank
+                  - entity: sensor.dota_2_win_rate
+                    name: Win rate
+                  - entity: sensor.dota_2_hours_today
+                    name: Today
+                  - entity: sensor.dota_2_hours_this_week
+                    name: This week
+              - type: entities
+                entities:
+                  - entity: sensor.dota_2_last_match
+                    name: Last match
+                  - entity: sensor.dota_2_total_hours
+                    name: Total hours
+                  - entity: sensor.dota_2_wins
+                    name: Wins
+                  - entity: sensor.dota_2_losses
+                    name: Losses
+    header:
+      card:
+        type: markdown
+        text_only: true
+        content: |-
+          # Gaming
+          Steam, PlayStation and Dota 2 in one place.
+      layout: responsive

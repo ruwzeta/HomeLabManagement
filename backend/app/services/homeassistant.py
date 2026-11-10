@@ -9,7 +9,7 @@ import ipaddress
 import re
 import shlex
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, AsyncIterator, Dict, List, Optional, Set
 
 import httpx
 
@@ -21,6 +21,7 @@ VIRSH = "virsh -c qemu:///system"
 VM_ACTIONS = {"start", "shutdown", "reboot", "destroy"}
 UPDATE_ENTITY_RE = re.compile(r"^update\.[a-z0-9_]+$")
 USB_ID_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
+BACKUP_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 LSUSB_RE = re.compile(r"^Bus \d+ Device \d+: ID ([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\s*(.*)$")
 UPDATE_FEATURE_BACKUP = 8  # homeassistant.components.update.UpdateEntityFeature.BACKUP
 
@@ -195,8 +196,80 @@ async def install_update(cfg: HomeAssistantConfig, entity_id: str) -> str:
     return await _call_service(cfg, "update", "install", data, f"Update of {attrs.get('title') or entity_id}")
 
 
-async def create_backup(cfg: HomeAssistantConfig) -> str:
-    return await _call_service(cfg, "hassio", "backup_full", {}, "Full backup")
+async def create_backup(cfg: HomeAssistantConfig, name: str = "") -> str:
+    payload: Dict[str, Any] = {"name": name.strip()} if name and name.strip() else {}
+    msg = await _call_service(cfg, "hassio", "backup_full", payload, "Full backup")
+    keep = cfg.backup_schedule.keep_last
+    if keep > 0 and msg.endswith("finished."):
+        try:
+            pruned = await prune_backups(cfg, keep)
+            if pruned["deleted"]:
+                msg = f"{msg} Pruned {len(pruned['deleted'])} old backup(s)."
+        except HomeAssistantError:
+            pass
+    return msg
+
+
+def _parse_backup(raw: Dict[str, Any]) -> Dict[str, Any]:
+    size_mb = raw.get("size")
+    if size_mb is None and raw.get("size_bytes") is not None:
+        size_mb = float(raw["size_bytes"]) / (1024 * 1024)
+    return {
+        "slug": str(raw.get("slug") or ""),
+        "name": str(raw.get("name") or raw.get("slug") or "Backup"),
+        "date": str(raw.get("date") or ""),
+        "type": str(raw.get("type") or "full"),
+        "size_mb": round(float(size_mb or 0.0), 1),
+        "compressed": bool(raw.get("compressed", True)),
+        "protected": bool(raw.get("protected", False)),
+    }
+
+
+async def list_backups(cfg: HomeAssistantConfig) -> List[Dict[str, Any]]:
+    res = await _request(cfg, "GET", "/api/hassio/backups")
+    inner = res.get("data", res) if isinstance(res, dict) else {}
+    items = inner.get("backups", []) if isinstance(inner, dict) else []
+    parsed = [_parse_backup(b) for b in items if isinstance(b, dict) and b.get("slug")]
+    return sorted(parsed, key=lambda b: b["date"], reverse=True)
+
+
+async def delete_backup(cfg: HomeAssistantConfig, slug: str) -> str:
+    if not BACKUP_SLUG_RE.match(slug):
+        raise HomeAssistantError(f"Invalid backup slug: {slug}", 400)
+    await _request(cfg, "DELETE", f"/api/hassio/backups/{slug}")
+    return f"Deleted backup {slug}."
+
+
+async def prune_backups(cfg: HomeAssistantConfig, keep_last: int) -> Dict[str, Any]:
+    if keep_last < 1:
+        raise HomeAssistantError("keep_last must be at least 1.", 400)
+    backups = await list_backups(cfg)
+    to_delete = backups[keep_last:]
+    deleted: List[str] = []
+    for b in to_delete:
+        await delete_backup(cfg, b["slug"])
+        deleted.append(b["slug"])
+    kept = len(backups) - len(deleted)
+    message = (f"Pruned {len(deleted)} old backup(s); kept the {kept} newest."
+               if deleted else f"Nothing to prune ({kept} backup(s), keeping up to {keep_last}).")
+    return {"deleted": deleted, "kept": kept, "message": message}
+
+
+async def download_backup(cfg: HomeAssistantConfig, slug: str) -> AsyncIterator[bytes]:
+    if not BACKUP_SLUG_RE.match(slug):
+        raise HomeAssistantError(f"Invalid backup slug: {slug}", 400)
+    if not cfg.url or not cfg.token:
+        raise HomeAssistantError("Set the Home Assistant URL and access token first.", 400)
+    async with httpx.AsyncClient(base_url=cfg.url.rstrip("/"), timeout=120.0, transport=transport,
+                                 headers={"Authorization": f"Bearer {cfg.token}"}) as client:
+        async with client.stream("GET", f"/api/hassio/backups/{slug}/download") as res:
+            if res.status_code in (401, 403):
+                raise HomeAssistantError("Home Assistant rejected the access token.")
+            if res.status_code >= 400:
+                body = await res.aread()
+                raise HomeAssistantError(f"Home Assistant returned {res.status_code}: {body.decode('utf-8', 'replace').strip()[:300]}")
+            async for chunk in res.aiter_bytes(chunk_size=65536):
+                yield chunk
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +280,7 @@ TOGGLE = {"turn_on", "turn_off", "toggle"}
 # Only these calls are proxied; anything else (e.g. shell_command, hassio) needs Home Assistant itself.
 SERVICES: Dict[str, Set[str]] = {
     "light": TOGGLE, "switch": TOGGLE, "fan": TOGGLE, "input_boolean": TOGGLE,
+    "automation": {"turn_on", "turn_off", "toggle", "trigger"},
     "scene": {"turn_on"}, "script": {"turn_on"},
     "media_player": {"turn_on", "turn_off", "media_play_pause", "media_stop", "media_next_track",
                      "media_previous_track", "volume_set", "volume_mute", "play_media"},
@@ -215,7 +289,8 @@ SERVICE_FIELDS = {"entity_id", "brightness_pct", "volume_level", "is_volume_mute
                   "media_content_id", "media_content_type"}
 ENTITY_ATTRS = ("brightness", "unit_of_measurement", "device_class", "supported_features", "entity_picture",
                 "media_title", "media_artist", "app_name", "volume_level", "is_volume_muted",
-                "temperature", "temperature_unit", "humidity", "wind_speed", "wind_speed_unit")
+                "temperature", "temperature_unit", "humidity", "wind_speed", "wind_speed_unit",
+                "last_triggered", "mode")
 SENSOR_DOMAINS = {"sensor", "binary_sensor", "weather"}
 ENTITY_RE = re.compile(r"^([a-z_]+)\.[a-z0-9_]+$")
 
@@ -244,6 +319,300 @@ async def call_service(cfg: HomeAssistantConfig, domain: str, service: str, data
         raise HomeAssistantError(f"Unsupported call: {domain}.{service} {sorted(data)}", 400)
     await _request(cfg, "POST", f"/api/services/{domain}/{service}", json=data)
     return f"Called {domain}.{service} on {data['entity_id']}."
+
+
+# ---------------------------------------------------------------------------
+# Smart Automations (curated for this homelab's entities)
+# ---------------------------------------------------------------------------
+
+AUTOMATION_PRESETS: List[Dict[str, Any]] = [
+    {
+        "id": "homeorch_alectra_off_peak",
+        "alias": "Alectra TOU Off-Peak & On-Peak Alerts",
+        "category": "Energy",
+        "description": "Notifies when Alectra Time-of-Use switches to Off-Peak (best for heavy appliances/EV) or On-Peak, with the current all-in rate.",
+        "config": {
+            "id": "homeorch_alectra_off_peak",
+            "alias": "Alectra TOU Off-Peak & On-Peak Alerts",
+            "description": "Managed by HomeOrch: alerts on Alectra TOU period transitions.",
+            "mode": "single",
+            "trigger": [
+                {
+                    "platform": "state",
+                    "entity_id": "sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_active_peak",
+                }
+            ],
+            "condition": [
+                {
+                    "condition": "template",
+                    "value_template": "{{ trigger.to_state.state | lower in ['off-peak', 'off_peak', 'on-peak', 'on_peak'] }}",
+                }
+            ],
+            "action": [
+                {
+                    "service": "persistent_notification.create",
+                    "data": {
+                        "notification_id": "homeorch_alectra_tou",
+                        "title": "Electricity Period: {{ states('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_active_peak') }}",
+                        "message": "Current all-in rate: {{ states('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_current_all_in_rate') }} {{ state_attr('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_current_all_in_rate', 'unit_of_measurement') or '$/kWh' }}. Next change at {{ states('sensor.alectra_utilities_corporation_powerstream_rate_zone_residential_next_peak_starts') }}.",
+                    },
+                }
+            ],
+        },
+    },
+    {
+        "id": "homeorch_barrie_weather_alert",
+        "alias": "Barrie Weather Warning & Air Quality Alert",
+        "category": "Weather",
+        "description": "Alerts immediately when Environment Canada posts a Barrie warning, watch, or advisory, or when AQHI reaches 7+.",
+        "config": {
+            "id": "homeorch_barrie_weather_alert",
+            "alias": "Barrie Weather Warning & Air Quality Alert",
+            "description": "Managed by HomeOrch: Environment Canada Barrie alerts & high AQHI notifications.",
+            "mode": "single",
+            "trigger": [
+                {
+                    "platform": "state",
+                    "entity_id": [
+                        "sensor.barrie_warnings",
+                        "sensor.barrie_watches",
+                        "sensor.barrie_advisories",
+                    ],
+                },
+                {
+                    "platform": "numeric_state",
+                    "entity_id": "sensor.barrie_aqhi",
+                    "above": 6,
+                },
+            ],
+            "condition": [
+                {
+                    "condition": "template",
+                    "value_template": "{{ trigger.to_state.state not in ['0', 'unknown', 'unavailable', 'none', 'None', ''] }}",
+                }
+            ],
+            "action": [
+                {
+                    "service": "persistent_notification.create",
+                    "data": {
+                        "notification_id": "homeorch_barrie_weather_alert",
+                        "title": "Barrie Weather / AQHI Alert",
+                        "message": "{{ trigger.to_state.attributes.friendly_name or trigger.entity_id }}: {{ trigger.to_state.state }} (Temp: {{ states('sensor.barrie_temperature') }}°C, AQHI: {{ states('sensor.barrie_aqhi') }}).",
+                    },
+                }
+            ],
+        },
+    },
+    {
+        "id": "homeorch_sunset_welcome_lights",
+        "alias": "Sunset & Evening Arrival Warm Lighting",
+        "category": "Lighting",
+        "description": "Turns on the Den light at 60% warm brightness 20 minutes before sunset when Ruwi or Sathya is home, or when arriving home after sunset.",
+        "config": {
+            "id": "homeorch_sunset_welcome_lights",
+            "alias": "Sunset & Evening Arrival Warm Lighting",
+            "description": "Managed by HomeOrch: cozy evening lighting for the Den.",
+            "mode": "single",
+            "trigger": [
+                {
+                    "platform": "sun",
+                    "event": "sunset",
+                    "offset": "-00:20:00",
+                },
+                {
+                    "platform": "state",
+                    "entity_id": ["person.ruwi", "person.sathya"],
+                    "to": "home",
+                },
+            ],
+            "condition": [
+                {
+                    "condition": "or",
+                    "conditions": [
+                        {"condition": "state", "entity_id": "person.ruwi", "state": "home"},
+                        {"condition": "state", "entity_id": "person.sathya", "state": "home"},
+                    ],
+                },
+                {
+                    "condition": "sun",
+                    "after": "sunset",
+                    "after_offset": "-00:25:00",
+                },
+            ],
+            "action": [
+                {
+                    "service": "light.turn_on",
+                    "target": {"entity_id": "light.den_light_bulb"},
+                    "data": {"brightness_pct": 60},
+                }
+            ],
+        },
+    },
+    {
+        "id": "homeorch_away_all_off",
+        "alias": "Away Mode Auto All-Off",
+        "category": "Presence",
+        "description": "Runs the All Off script automatically when both Ruwi and Sathya have been away from home for 10 minutes.",
+        "config": {
+            "id": "homeorch_away_all_off",
+            "alias": "Away Mode Auto All-Off",
+            "description": "Managed by HomeOrch: turns off lights and media when everyone is away.",
+            "mode": "single",
+            "trigger": [
+                {
+                    "platform": "state",
+                    "entity_id": ["person.ruwi", "person.sathya"],
+                    "to": "not_home",
+                    "for": "00:10:00",
+                }
+            ],
+            "condition": [
+                {"condition": "state", "entity_id": "person.ruwi", "state": "not_home"},
+                {"condition": "state", "entity_id": "person.sathya", "state": "not_home"},
+            ],
+            "action": [
+                {
+                    "service": "script.turn_on",
+                    "target": {"entity_id": "script.all_off"},
+                }
+            ],
+        },
+    },
+    {
+        "id": "homeorch_low_battery_and_ink",
+        "alias": "Low Battery & Canon Printer Ink Guard",
+        "category": "Maintenance",
+        "description": "Alerts when the Govee thermometer battery drops below 20%, Pixel 10 Pro drops below 15% at home, or Canon TS3420 ink drops below 15%.",
+        "config": {
+            "id": "homeorch_low_battery_and_ink",
+            "alias": "Low Battery & Canon Printer Ink Guard",
+            "description": "Managed by HomeOrch: low battery and printer ink notifications.",
+            "mode": "queued",
+            "trigger": [
+                {
+                    "platform": "numeric_state",
+                    "entity_id": "sensor.h5179_d418_battery",
+                    "below": 20,
+                },
+                {
+                    "platform": "numeric_state",
+                    "entity_id": "sensor.pixel_10_pro_battery_level",
+                    "below": 15,
+                },
+                {
+                    "platform": "numeric_state",
+                    "entity_id": [
+                        "sensor.canon_ts3420_black",
+                        "sensor.canon_ts3420_color",
+                    ],
+                    "below": 15,
+                },
+            ],
+            "action": [
+                {
+                    "service": "persistent_notification.create",
+                    "data": {
+                        "notification_id": "homeorch_low_level_{{ trigger.entity_id | replace('.', '_') }}",
+                        "title": "Low Battery / Ink: {{ trigger.to_state.attributes.friendly_name or trigger.entity_id }}",
+                        "message": "{{ trigger.to_state.attributes.friendly_name or trigger.entity_id }} is down to {{ trigger.to_state.state }}%.",
+                    },
+                }
+            ],
+        },
+    },
+    {
+        "id": "homeorch_workspace_comfort",
+        "alias": "Workspace Climate & Humidity Guard",
+        "category": "Climate",
+        "description": "Alerts when workspace humidity drops below 30%, rises above 65%, or temperature exceeds 27°C for 15 minutes.",
+        "config": {
+            "id": "homeorch_workspace_comfort",
+            "alias": "Workspace Climate & Humidity Guard",
+            "description": "Managed by HomeOrch: monitors workspace temperature and humidity comfort bounds.",
+            "mode": "single",
+            "trigger": [
+                {
+                    "platform": "numeric_state",
+                    "entity_id": "sensor.workspace_thermometer_humidity",
+                    "below": 30,
+                    "for": "00:15:00",
+                },
+                {
+                    "platform": "numeric_state",
+                    "entity_id": "sensor.workspace_thermometer_humidity",
+                    "above": 65,
+                    "for": "00:15:00",
+                },
+                {
+                    "platform": "numeric_state",
+                    "entity_id": "sensor.workspace_thermometer_temperature",
+                    "above": 27,
+                    "for": "00:15:00",
+                },
+            ],
+            "action": [
+                {
+                    "service": "persistent_notification.create",
+                    "data": {
+                        "notification_id": "homeorch_workspace_comfort",
+                        "title": "Workspace Climate Notice",
+                        "message": "Workspace is at {{ states('sensor.workspace_thermometer_temperature') }}°C and {{ states('sensor.workspace_thermometer_humidity') }}% humidity.",
+                    },
+                }
+            ],
+        },
+    },
+]
+
+
+async def list_automation_presets(cfg: HomeAssistantConfig) -> List[Dict[str, Any]]:
+    by_id: Dict[str, Dict[str, Any]] = {}
+    by_alias: Dict[str, Dict[str, Any]] = {}
+    if cfg.url and cfg.token:
+        try:
+            states = await _request(cfg, "GET", "/api/states")
+            for s in states:
+                if not s["entity_id"].startswith("automation."):
+                    continue
+                attrs = s.get("attributes", {})
+                if attrs.get("id"):
+                    by_id[str(attrs["id"])] = s
+                if attrs.get("friendly_name"):
+                    by_alias[str(attrs["friendly_name"]).lower()] = s
+                by_id[s["entity_id"].split(".", 1)[1]] = s
+        except HomeAssistantError:
+            pass
+    out = []
+    for p in AUTOMATION_PRESETS:
+        match = by_id.get(p["id"]) or by_alias.get(p["alias"].lower())
+        out.append({
+            "id": p["id"],
+            "alias": p["alias"],
+            "category": p["category"],
+            "description": p["description"],
+            "installed": match is not None,
+            "entity_id": match["entity_id"] if match else None,
+            "state": match.get("state") if match else None,
+        })
+    return out
+
+
+async def install_automation_presets(cfg: HomeAssistantConfig, preset_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    by_id = {p["id"]: p for p in AUTOMATION_PRESETS}
+    ids = preset_ids or [p["id"] for p in AUTOMATION_PRESETS]
+    unknown = [i for i in ids if i not in by_id]
+    if unknown:
+        raise HomeAssistantError(f"Unknown automation preset(s): {', '.join(unknown)}", 400)
+    installed: List[str] = []
+    for pid in ids:
+        preset = by_id[pid]
+        await _request(cfg, "POST", f"/api/config/automation/config/{pid}", json=preset["config"])
+        installed.append(preset["alias"])
+    await _request(cfg, "POST", "/api/services/automation/reload", json={}, timeout_ok=True)
+    return {
+        "installed": ids,
+        "message": f"Installed {len(installed)} automation(s) in Home Assistant: {', '.join(installed)}.",
+    }
 
 
 async def _run_flow(cfg: HomeAssistantConfig, handler: str, data: Dict[str, Any]) -> Dict[str, Any]:
