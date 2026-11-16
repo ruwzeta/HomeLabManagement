@@ -1,10 +1,11 @@
 import asyncio
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app import database as db
 from app.models import UpdatePolicy
 from app.services import os_updates as osu
 from app.services import update_scheduler
@@ -283,7 +284,17 @@ def test_scheduler_installs_in_window_and_checks_otherwise(client, fake_executor
     fake.commands.clear()
     asyncio.run(update_scheduler.tick(in_window))
     assert not any("homeorch-update apply" in c for c in fake.commands)
-    asyncio.run(update_scheduler.tick(datetime(2026, 10, 27, 3, 10, tzinfo=timezone.utc)))
+    # The apply above recorded its check with the real clock, so place that check a day before
+    # the next tick; otherwise this test only passes while today is earlier than the dates used here.
+    later = datetime(2026, 10, 27, 3, 10, tzinfo=timezone.utc)
+
+    async def age_last_check():
+        state = await db.get_update_state(node["id"])
+        state.last_check = (later - timedelta(days=1)).isoformat(timespec="seconds")
+        await db.save_update_state(state)
+
+    asyncio.run(age_last_check())
+    asyncio.run(update_scheduler.tick(later))
     assert any("apt list --upgradable" in c for c in fake.commands)
     assert not any("homeorch-update apply" in c for c in fake.commands)
 
