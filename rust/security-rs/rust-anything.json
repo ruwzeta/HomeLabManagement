@@ -1,0 +1,135 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../../backend/app",
+  "unit": "security.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "security-rs",
+  "exports": [
+    {
+      "name": "host_name",
+      "file": "security.py",
+      "line": 25,
+      "params": [
+        {
+          "name": "value",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "is_loopback",
+      "file": "security.py",
+      "line": 43,
+      "params": [
+        {
+          "name": "name",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "origin_allowed",
+      "file": "security.py",
+      "line": 63,
+      "params": [
+        {
+          "name": "origin",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "host_header",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "cors_origins",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "browser_request_error",
+      "file": "security.py",
+      "line": 78,
+      "params": [
+        {
+          "name": "origin",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "host_header",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "cors_origins",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "allowed_hosts",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "token_required",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "fetch_site",
+          "ts_type": "string | undefined",
+          "optional": true,
+          "rest": false,
+          "default": "None"
+        }
+      ],
+      "returns": "string | undefined",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "is_trusted_host",
+      "file": "security.py",
+      "line": 52,
+      "reason": "takes any Iterable[str] and only iterates it when needed; the PyO3 bindings take only concrete containers"
+    }
+  ],
+  "end_state": "scaffold"
+}

@@ -1,0 +1,32 @@
+{"fn": "host_name", "args": ["192.168.1.10:8000"]}
+{"fn": "host_name", "args": ["[::1]:8000"]}
+{"fn": "host_name", "args": ["localhost:8000"]}
+{"fn": "host_name", "args": ["donnas-pc:8000"]}
+{"fn": "host_name", "args": ["homeorch.lan"]}
+{"fn": "host_name", "args": ["nas.local"]}
+{"fn": "host_name", "args": ["pi.home.arpa"]}
+{"fn": "host_name", "args": ["testserver"]}
+{"fn": "host_name", "args": ["evil.example.com"]}
+{"fn": "host_name", "args": ["rebind.attacker.net:8000"]}
+{"fn": "host_name", "args": ["rebind.attacker.net"]}
+{"fn": "host_name", "args": [""]}
+{"fn": "origin_allowed", "args": ["http://192.168.1.10:8000", "192.168.1.10:8000", []]}
+{"fn": "origin_allowed", "args": ["http://localhost:5173", "127.0.0.1:8000", []]}
+{"fn": "host_name", "args": ["localhost:5173"]}
+{"fn": "is_loopback", "args": ["localhost"]}
+{"fn": "origin_allowed", "args": ["https://ha.example.com", "192.168.1.10:8000", ["https://ha.example.com"]]}
+{"fn": "origin_allowed", "args": ["https://evil.example.com", "192.168.1.10:8000", []]}
+{"fn": "is_loopback", "args": ["evil.example.com"]}
+{"fn": "origin_allowed", "args": ["null", "192.168.1.10:8000", []]}
+{"fn": "origin_allowed", "args": ["https://evil.example.com", "192.168.1.10:8000", ["*"]]}
+{"fn": "browser_request_error", "args": ["https://evil.example.com", "testserver", [], [], false, null]}
+{"fn": "origin_allowed", "args": ["https://evil.example.com", "testserver", []]}
+{"fn": "browser_request_error", "args": [null, "testserver", [], [], false, "cross-site"]}
+{"fn": "browser_request_error", "args": [null, "testserver", [], [], false, "none"]}
+{"fn": "browser_request_error", "args": ["http://testserver", "testserver", [], [], false, null]}
+{"fn": "origin_allowed", "args": ["http://testserver", "testserver", []]}
+{"fn": "browser_request_error", "args": [null, "rebind.attacker.net", [], [], false, null]}
+{"fn": "browser_request_error", "args": [null, "homeorch.example.com", [], ["homeorch.example.com"], false, null]}
+{"fn": "host_name", "args": ["homeorch.example.com"]}
+{"fn": "browser_request_error", "args": [null, "homeorch.tail1234.ts.net", [], ["homeorch.example.com"], true, null]}
+{"fn": "browser_request_error", "args": [null, "testserver", [], [], true, null]}
