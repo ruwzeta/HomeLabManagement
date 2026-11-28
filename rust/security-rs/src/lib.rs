@@ -5,13 +5,7 @@
 
 use pyo3::prelude::*;
 
-pub mod js;
 pub mod port;
-pub mod pyconv;
-pub mod pynum;
-
-#[allow(unused_imports)]
-use pynum::Num;
 
 fn error(message: String) -> PyErr {
     use pyo3::exceptions as e;
@@ -86,22 +80,6 @@ fn is_loopback(name: String) -> PyResult<bool> {
     is_loopback_inner(name).map_err(error)
 }
 
-fn is_trusted_host_inner(host_header: String, extra: Option<Bound<'_, PyAny>>) -> Result<bool, String> {
-    let extra: Option<serde_json::Value> = match &extra {
-        None => None,
-        Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),
-    };
-    let out = port::is_trusted_host(host_header, extra)?;
-    Ok(out)
-}
-
-/// `is_trusted_host`.
-#[pyfunction]
-#[pyo3(name = "is_trusted_host", signature = (host_header, extra=None))]
-fn is_trusted_host(host_header: String, extra: Option<Bound<'_, PyAny>>) -> PyResult<bool> {
-    is_trusted_host_inner(host_header, extra).map_err(error)
-}
-
 fn origin_allowed_inner(
     origin: String,
     host_header: String,
@@ -157,7 +135,6 @@ fn browser_request_error(
 fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(host_name, m)?)?;
     m.add_function(wrap_pyfunction!(is_loopback, m)?)?;
-    m.add_function(wrap_pyfunction!(is_trusted_host, m)?)?;
     m.add_function(wrap_pyfunction!(origin_allowed, m)?)?;
     m.add_function(wrap_pyfunction!(browser_request_error, m)?)?;
     Ok(())

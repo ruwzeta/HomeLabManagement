@@ -4,6 +4,9 @@
 //! parts of those that decide the result are ported here too, as they behave in Python 3.12
 //! (the version in HomeOrch's Docker image): `::ffff:127.0.0.1` is loopback, scope ids
 //! (`fe80::1%eth0`) are accepted, and malformed brackets in an Origin raise `ValueError`.
+//!
+//! `is_trusted_host` stays in Python (it takes any iterable and only iterates it when needed);
+//! its rule is ported as `trusted`, which `browser_request_error` uses.
 
 #![forbid(unsafe_code)]
 
@@ -99,40 +102,15 @@ fn host(value: &str) -> String {
     value.trim_end_matches('.').to_string()
 }
 
-fn trusted(host_header: &str, extra: impl FnOnce() -> Result<Vec<String>, String>) -> Result<bool, String> {
+fn trusted(host_header: &str, extra: &[String]) -> bool {
     let name = host(host_header);
     if name.is_empty() {
-        return Ok(false);
+        return false;
     }
     if ip_address(&name).is_some() || !name.contains('.') {
-        return Ok(true);
+        return true;
     }
-    Ok(LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s)) || extra()?.iter().any(|h| host(h) == name))
-}
-
-/// Iterating Python's `extra` and passing each item to `host_name`, which takes `value or ""`.
-fn names(extra: Option<serde_json::Value>) -> Result<Vec<String>, String> {
-    use serde_json::Value;
-    let items = match extra {
-        None => vec![],
-        Some(Value::Array(items)) => items,
-        Some(Value::String(s)) => s.chars().map(|c| Value::String(c.into())).collect(),
-        // Tuples and sets cross as {"$tuple": [...]} / {"$set": [...]}; a dict iterates its keys.
-        Some(Value::Object(mut map)) => match (map.remove("$tuple"), map.remove("$set")) {
-            (Some(Value::Array(items)), _) | (_, Some(Value::Array(items))) => items,
-            _ => map.into_iter().map(|(k, _)| Value::String(k)).collect(),
-        },
-        Some(other) => return Err(format!("TypeError: '{other}' object is not iterable")),
-    };
-    items
-        .into_iter()
-        .map(|v| match v {
-            Value::String(s) => Ok(s),
-            Value::Null | Value::Bool(false) => Ok(String::new()),
-            Value::Number(n) if n.as_f64() == Some(0.0) => Ok(String::new()),
-            other => Err(format!("AttributeError: '{other}' has no attribute 'strip'")),
-        })
-        .collect()
+    LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s)) || extra.iter().any(|h| host(h) == name)
 }
 
 /// The bracketed host checks of `urlsplit` (`_check_bracketed_netloc`).
@@ -232,13 +210,6 @@ pub fn is_loopback(name: String) -> Result<bool, String> {
     Ok(loopback(&name))
 }
 
-/// Port of `is_trusted_host` (`security.py:52`).
-///
-/// `extra` defaults to `()` in the source.
-pub fn is_trusted_host(host_header: String, extra: Option<serde_json::Value>) -> Result<bool, String> {
-    trusted(&host_header, || names(extra))
-}
-
 /// Port of `origin_allowed` (`security.py:63`).
 pub fn origin_allowed(
     origin: String,
@@ -270,7 +241,7 @@ pub fn browser_request_error(
     if origin.is_none() && (fetch_site == "cross-site" || fetch_site == "same-site") {
         return Ok(Some("Cross-site request refused. Open HomeOrch directly instead of following a link from another site.".into()));
     }
-    if !token_required && !trusted(&host_header, || Ok(allowed_hosts))? {
+    if !token_required && !trusted(&host_header, &allowed_hosts) {
         return Ok(Some(format!(
             "Host {} is not trusted. Add it to HOMEORCH_ALLOWED_HOSTS, or set HOMEORCH_API_TOKEN.",
             py_repr(&host(&host_header))
@@ -295,8 +266,8 @@ mod tests {
     fn hosts_and_origins() {
         assert_eq!(host("  Example.LAN:8000 "), "example.lan");
         assert_eq!(host("[::1]:8000"), "::1");
-        assert_eq!(trusted("donnas-pc:8000", || Ok(vec![])), Ok(true));
-        assert_eq!(trusted("evil.example.com", || Ok(vec![])), Ok(false));
+        assert!(trusted("donnas-pc:8000", &[]));
+        assert!(!trusted("evil.example.com", &[]) && trusted("x.example.com", &["X.example.com:80".into()]));
         assert_eq!(origin_ok("http://localhost:5173", "10.0.0.93:8000", &[]), Ok(true));
         assert!(origin_ok("http://[1.2.3.4]", "x", &[]).is_err());
         assert_eq!(py_repr("ev'il\u{7}"), "\"ev'il\\x07\"");

@@ -43,31 +43,6 @@
       "uses_instanceof": false
     },
     {
-      "name": "is_trusted_host",
-      "file": "security.py",
-      "line": 52,
-      "params": [
-        {
-          "name": "host_header",
-          "ts_type": "string",
-          "optional": false,
-          "rest": false
-        },
-        {
-          "name": "extra",
-          "ts_type": "string[]",
-          "optional": true,
-          "rest": false,
-          "default": "()"
-        }
-      ],
-      "returns": "boolean",
-      "is_async": false,
-      "is_generator": false,
-      "type_params": [],
-      "uses_instanceof": false
-    },
-    {
       "name": "origin_allowed",
       "file": "security.py",
       "line": 63,
@@ -148,6 +123,13 @@
     }
   ],
   "classes": [],
-  "js_only": [],
+  "js_only": [
+    {
+      "name": "is_trusted_host",
+      "file": "security.py",
+      "line": 52,
+      "reason": "takes any Iterable[str] and only iterates it when needed; the PyO3 bindings take only concrete containers"
+    }
+  ],
   "end_state": "scaffold"
 }

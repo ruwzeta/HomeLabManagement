@@ -89,8 +89,7 @@ def _method(name, positions, names, json_result):
 
 host_name = _native.host_name
 is_loopback = _native.is_loopback
-is_trusted_host = _native.is_trusted_host
 origin_allowed = _native.origin_allowed
 browser_request_error = _native.browser_request_error
 
-__all__ = ['host_name', 'is_loopback', 'is_trusted_host', 'origin_allowed', 'browser_request_error']
+__all__ = ['host_name', 'is_loopback', 'origin_allowed', 'browser_request_error']

@@ -7,7 +7,7 @@ runs until a unit is switched on.
 
 | Crate | Original | Status |
 | --- | --- | --- |
-| [`security-rs`](security-rs) | `backend/app/security.py` (Host / Origin checks) | gate passes, 6271/6271 cases; **not switched on** |
+| [`security-rs`](security-rs) | `backend/app/security.py` (Host / Origin checks) | gate passes, 6041/6041 cases; **not switched on** |
 
 ## Tools
 
@@ -30,7 +30,9 @@ rust-anything build . && rust-anything diff . && rust-anything gate .
 ```
 
 `cases.jsonl` is the characterization suite: what the Python code returned or raised for every
-input. Don't edit it; record again when `security.py` changes.
+input. `is_trusted_host` stays in Python (it accepts any iterable and only iterates it when needed, which
+the generated bindings can't do); its rule is ported and checked through `browser_request_error`.
+Don't edit `cases.jsonl`; record again when `security.py` changes.
 
 The port follows Python's behaviour exactly, including one bug it keeps on purpose: a malformed
 `Origin` header (e.g. `http://[::1`) makes `urlsplit` raise `ValueError`, so the request fails

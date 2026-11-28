@@ -17,5 +17,5 @@ for _ in range(400):
     out.add("".join(random.choice("0123456789abcdef:.") for _ in range(random.randint(1,16))))
 for s in sorted(out):
     print(json.dumps({"fn":"is_loopback","args":[s]}))
-    print(json.dumps({"fn":"is_trusted_host","args":[s,[]]}))
+    print(json.dumps({"fn":"browser_request_error","args":[None,s,[],[],False,None]}))
     print(json.dumps({"fn":"origin_allowed","args":["http://["+s+"]","x",[]]}))

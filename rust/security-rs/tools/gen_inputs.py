@@ -16,7 +16,8 @@ out=[]
 for h in hosts:
     out.append({"fn":"host_name","args":[h]})
     out.append({"fn":"is_loopback","args":[h]})
-    for e in extra_sets: out.append({"fn":"is_trusted_host","args":[h,e]})
+    # is_trusted_host stays in Python; its rule is checked through browser_request_error.
+    for e in extra_sets: out.append({"fn":"browser_request_error","args":[None,h,[],e,False,None]})
 for o in origins:
     for h in ["192.168.1.10:8000","127.0.0.1:8000","10.0.0.93:8000","testserver","Testserver","LOCALHOST:5173",""]:
         for c in cors_sets: out.append({"fn":"origin_allowed","args":[o,h,c]})
