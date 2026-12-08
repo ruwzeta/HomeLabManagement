@@ -14,7 +14,7 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    agents, backups, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    agents, backups, datahealth, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
 )
 from app.services.agents import AgentError
 from app.services.docker_ops import DockerError
@@ -159,6 +159,7 @@ app.include_router(media.router)
 app.include_router(updates.router)
 app.include_router(ml.router)
 app.include_router(insights.router)
+app.include_router(datahealth.router)
 app.include_router(docs.router)
 app.include_router(backups.router)
 app.include_router(files.router)

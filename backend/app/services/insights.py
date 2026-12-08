@@ -25,6 +25,7 @@ from app.models import (
     ActivityDay, ActivityStats, AlertEvent, AlertSettings, HomeAssistantConfig, ContainerMetricPoint, ContainerMetricSeries,
     HostMetrics, InsightsSummary, MetricRange, Node, NodeInsight, NodeMetricPoint, NodeMetricSeries,
 )
+from app.services import datahealth
 from app.services import docker_ops
 from app.services import executor as ex
 from app.services import homeassistant as ha
@@ -296,6 +297,9 @@ async def conditions(results: List[Tuple[Node, NodeSample]], cfg: AlertSettings,
                     f"The container {c['name']} on {node.name} restarted {increase} times in the last "
                     f"{cfg.restart_window_minutes} minutes. Check its logs in HomeOrch's Logs tab.",
                 )
+    # Data Health's conditions (stale sensors, disk forecasts, anomalies, overdue backups), as
+    # found by its last evaluation.
+    found.update(datahealth.alert_conditions())
     return found
 
 
@@ -328,7 +332,18 @@ async def evaluate_alerts(results: List[Tuple[Node, NodeSample]], now: Optional[
 
 
 async def tick(now: Optional[float] = None) -> None:
+    ts = now or time.time()
     results = await collect(now)
+    sensors = 0
+    try:
+        sensors = await datahealth.collect_sensors(int(ts))
+    except Exception:  # noqa: BLE001 - node metrics and alerts go on without the sensors
+        logger.exception("Sampling Home Assistant sensors failed")
+    await db.save_heartbeat(int(ts), len(results), sensors)
+    try:
+        await datahealth.tick(ts, await get_alert_settings())
+    except Exception:  # noqa: BLE001
+        logger.exception("Data Health checks failed")
     await evaluate_alerts(results, now)
     await housekeeping(now)
 
