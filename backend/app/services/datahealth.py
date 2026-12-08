@@ -1059,17 +1059,21 @@ async def build_digest(now: Optional[int] = None, send: bool = False, period_end
     ov = _overview or await evaluate(now_i)
     end = period_end or now_i
     start = end - 7 * 86400
-    tr = await trends(now_i)
+    # Everything is bounded to the reporting week, so a digest caught up after downtime
+    # doesn't count what happened after its slot.
+    tr = await trends(end)
     anomalies = [a for a in await db.anomaly_events_since(start)
-                 if a.ongoing or a.ts - a.started >= 10 * 60]
+                 if a.started < end and (a.ongoing or a.ts - a.started >= 10 * 60)]
     week_ago_day = (datetime.fromtimestamp(end).date() - timedelta(days=7)).isoformat()
     days = await db.health_days(week_ago_day)
     last_week_score = days[0]["data"]["score"] if days and days[0]["day"] == week_ago_day else None
-    hb = await db.heartbeat_count(start)
+    hb = await db.heartbeat_count(start, end)
     first = max(start, hb["first_ever"] or end)
     uptime = min(1.0, hb["count"] / ((end - first) / 60)) if end - first >= 3600 else None
     start_iso = datetime.fromtimestamp(start, timezone.utc).isoformat(timespec="seconds")
-    runs = [r for r in await db.list_backup_runs(limit=500) if r.started_at >= start_iso and r.kind == "backup"]
+    end_iso = datetime.fromtimestamp(end, timezone.utc).isoformat(timespec="seconds")
+    runs = [r for r in await db.list_backup_runs(limit=500)
+            if start_iso <= r.started_at < end_iso and r.kind == "backup"]
     facts = digest_facts(ov, tr, anomalies, last_week_score, runs, uptime)
     digest = Digest(id=uuid.uuid4().hex, created_at=db.now_iso(), period_start=start, period_end=end,
                     score=ov.score, facts=facts, summary=template_summary(facts, ov.score))

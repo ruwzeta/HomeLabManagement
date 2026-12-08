@@ -18,7 +18,8 @@ MIN_BASELINE_POINTS = 6
 TEMPERATURE_UNITS = {"°C", "°F", "C", "F"}
 # Readings sensors commonly report when they fail rather than measure (DS18B20 power-on 85 °C,
 # disconnected -127 °C, many sensors' -40 floor).
-TEMPERATURE_ERROR_VALUES = {-127.0, -40.0, 85.0}
+TEMPERATURE_ERROR_VALUES = {-127.0, -40.0, 85.0}  # °C
+_CELSIUS_UNITS = {"°C", "C"}
 DEFAULT_RANGES: Dict[str, Tuple[float, float]] = {
     "°C": (-30.0, 60.0),
     "°F": (-22.0, 140.0),
@@ -86,7 +87,8 @@ def value_range(unit: str, min_value: Optional[float], max_value: Optional[float
 
 def out_of_range(value: float, unit: str, lo: Optional[float], hi: Optional[float]) -> Optional[str]:
     """Why a value can't be right, or None."""
-    if unit in TEMPERATURE_UNITS and value in TEMPERATURE_ERROR_VALUES:
+    celsius = value if unit in _CELSIUS_UNITS else (value - 32) * 5 / 9 if unit in TEMPERATURE_UNITS else None
+    if celsius is not None and any(abs(celsius - e) < 0.05 for e in TEMPERATURE_ERROR_VALUES):
         return f"{value:g}{unit} is a common sensor error value"
     if lo is not None and value < lo:
         return f"{value:g}{unit} is below {lo:g}{unit}"

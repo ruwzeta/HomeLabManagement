@@ -1274,10 +1274,10 @@ async def heartbeat_times(since_ts: int) -> List[int]:
         return [r["ts"] for r in await cursor.fetchall()]
 
 
-async def heartbeat_count(since_ts: int) -> Dict[str, Optional[int]]:
+async def heartbeat_count(since_ts: int, until_ts: int = 2 ** 62) -> Dict[str, Optional[int]]:
     async with connect() as db:
         cursor = await db.execute(
-            "SELECT COUNT(*) AS n, MIN(ts) AS first FROM collector_runs WHERE ts >= ?", (since_ts,))
+            "SELECT COUNT(*) AS n, MIN(ts) AS first FROM collector_runs WHERE ts >= ? AND ts < ?", (since_ts, until_ts))
         r = await cursor.fetchone()
         cursor = await db.execute("SELECT MIN(ts) AS first FROM collector_runs")
         first_ever = (await cursor.fetchone())["first"]

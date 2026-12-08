@@ -67,6 +67,9 @@ def test_out_of_range_defaults_and_error_values():
     assert "error value" in st.out_of_range(85.0, "°C", *st.value_range("°C", None, None))
     assert st.out_of_range(21.5, "°C", *st.value_range("°C", None, None)) is None
     assert st.out_of_range(5.0, "W", *st.value_range("W", None, 3.0)) is not None
+    # Error values are Celsius: 85 °F is a warm day, 185 °F is the 85 °C error value.
+    assert st.out_of_range(85.0, "°F", *st.value_range("°F", None, None)) is None
+    assert "error value" in st.out_of_range(185.0, "°F", None, None)
 
 
 def test_find_spikes_flags_single_glitch_only():

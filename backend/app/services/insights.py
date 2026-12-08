@@ -340,12 +340,13 @@ async def tick(now: Optional[float] = None) -> None:
     except Exception:  # noqa: BLE001 - node metrics and alerts go on without the sensors
         logger.exception("Sampling Home Assistant sensors failed")
     await db.save_heartbeat(int(ts), len(results), sensors)
+    # Hourly node/container rollups first: Data Health's daily rollup reads them.
+    await housekeeping(now)
     try:
         await datahealth.tick(ts, await get_alert_settings())
     except Exception:  # noqa: BLE001
         logger.exception("Data Health checks failed")
     await evaluate_alerts(results, now)
-    await housekeeping(now)
 
 
 async def run_forever() -> None:
