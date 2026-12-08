@@ -391,6 +391,11 @@ async def _seed_demo() -> None:
             node_id=node_id,
             enabled=bool(node_id) and svc.default_enabled,
         ))
+    from app.services import datahealth_demo
+    try:
+        await datahealth_demo.seed()
+    except Exception:  # noqa: BLE001 - the demo still works without the synthetic history
+        logger.exception("Seeding demo Data Health history failed")
 
 
 # ---------------------------------------------------------------------------

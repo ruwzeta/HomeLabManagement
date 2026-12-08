@@ -86,6 +86,10 @@ async def save_settings(cfg: DataHealthSettings) -> DataHealthSettingsPublic:
     stored.llm.api_key = None
     # One entry per entity: the last one wins.
     stored.sensors = list({s.entity_id: s for s in stored.sensors}.values())
+    states = {s.get("entity_id"): s for s in _last_states}
+    for sensor in stored.sensors:
+        if not sensor.unit:
+            sensor.unit = ((states.get(sensor.entity_id) or {}).get("attributes") or {}).get("unit_of_measurement") or ""
     await db.save_setting(SETTINGS_KEY, stored.model_dump_json())
     return await public_settings()
 
@@ -196,6 +200,15 @@ async def housekeeping(now: float) -> None:
 # ---------------------------------------------------------------------------
 # Quality checks
 # ---------------------------------------------------------------------------
+
+def _n(v: float) -> str:
+    """A number for people: whole above 100, else at most one decimal."""
+    return f"{v:.0f}" if abs(v) >= 100 else f"{v:.1f}".rstrip("0").rstrip(".")
+
+
+def _lower(label: str) -> str:
+    return label if label.isupper() else label.lower()
+
 
 def _ago(seconds: float) -> str:
     minutes = int(seconds // 60)
@@ -444,6 +457,8 @@ def find_anomalies(inputs: List[dict], now: int, names: Dict[str, str]) -> List[
             continue
         current = _mean(m["recent"])
         expected, low, high = band
+        if min(history_values) >= 0:  # CPU, memory, temperatures in a heated room...: no negative band
+            low = max(0.0, low)
         if current is None or low <= current <= high:
             continue
         found.append(Anomaly(
@@ -499,7 +514,7 @@ def _names(nodes: List[Node], sensors: List[TrackedSensor], states: Dict[str, di
     for s in sensors:
         attrs = (states.get(s.entity_id) or {}).get("attributes") or {}
         names[f"sensor:{s.entity_id}"] = s.label or attrs.get("friendly_name") or s.entity_id
-        units[f"sensor:{s.entity_id}"] = attrs.get("unit_of_measurement") or ""
+        units[f"sensor:{s.entity_id}"] = attrs.get("unit_of_measurement") or s.unit
     return names, units
 
 
@@ -559,7 +574,7 @@ async def evaluate(now: Optional[float] = None, alert_cfg: Optional[AlertSetting
             if not node:
                 continue
             sid = f"container:{c['node_id']}/{c['name']}"
-            names[sid] = f"{c['name']} ({node.name})"
+            names[sid] = f"{c['name']} on {node.name}"
             src = SourceHealth(id=sid, kind="container", name=c["name"], node_id=node.id, last_seen=c["last_ts"],
                                last_value=c["cpu_percent"], unit="% CPU")
             node_last = last_node_ok.get(node.id) or {}
@@ -679,9 +694,9 @@ async def _alert_conditions(ov: DataHealthOverview, anomalies: List[Anomaly], cf
                 direction = "high" if a.value > a.high else "low"
                 found[f"anomaly:{a.source_id}|{a.metric}"] = (
                     "anomaly", a.source_id.split(":", 1)[1].split("/")[0] if a.source_id.startswith(("node:", "container:")) else "",
-                    f"Unusual {a.label.lower()} on {a.source_name}",
+                    f"Unusual {_lower(a.label)} on {a.source_name}",
                     f"{a.label} on {a.source_name} has been {direction} for {_ago(now - a.started)}: "
-                    f"{a.value:g}{a.unit}, normally about {a.expected:g}{a.unit} at this time.")
+                    f"{_n(a.value)} {a.unit}, normally about {_n(a.expected)} {a.unit} at this time.")
     return found
 
 
@@ -934,12 +949,13 @@ def digest_facts(ov: DataHealthOverview, tr: DataHealthTrends, anomalies: List[A
     bad = [s for s in ov.sources if s.status in ("fail", "warn") and s.issues and s.kind != "container"]
     for s in bad[:8]:
         main = next((i for i in s.issues if i.kind != "gap"), s.issues[0])
-        facts.append(f"{s.name} ({s.kind}, {s.status}): {main.message}.")
+        verdict = "is failing" if s.status == "fail" else "has a warning"
+        facts.append(f"{s.name} ({s.kind}) {verdict}: {main.message[0].lower() + main.message[1:]}.")
     worst = sorted(anomalies, key=lambda a: -abs(a.value - a.expected) / max(a.high - a.expected, 1e-9))[:5]
     for a in worst:
         when = datetime.fromtimestamp(a.started).strftime("%a %H:%M")
-        facts.append(f"Unusual {a.label.lower()} on {a.source_name} from {when}: {a.value:g}{a.unit} "
-                     f"vs about {a.expected:g}{a.unit} normally.")
+        facts.append(f"Unusual {_lower(a.label)} on {a.source_name} from {when}: {_n(a.value)} {a.unit} "
+                     f"vs about {_n(a.expected)} {a.unit} normally.")
     for t in tr.trends:
         if t.metric == "disk" and t.days_to_limit is not None and t.days_to_limit <= 60:
             facts.append(f"Disk on {t.source_name} is forecast to be full in about {t.days_to_limit:.0f} days "
@@ -956,7 +972,7 @@ def digest_facts(ov: DataHealthOverview, tr: DataHealthTrends, anomalies: List[A
                       and c.metric not in ("restarts",) and (c.this_week or 0) + (c.last_week or 0) > 1),
                      key=lambda c: -abs(c.change_percent or 0))[:5]
     for c in changes:
-        facts.append(f"{c.label} for {c.source_name}: {c.this_week:g}{c.unit} this week vs {c.last_week:g}{c.unit} "
+        facts.append(f"{c.label} for {c.source_name}: {_n(c.this_week)} {c.unit} this week vs {_n(c.last_week)} {c.unit} "
                      f"last week ({'+' if (c.change_percent or 0) >= 0 else ''}{c.change_percent:.0f}%).")
     if not facts:
         facts.append("Not enough data yet for a summary.")
@@ -965,10 +981,12 @@ def digest_facts(ov: DataHealthOverview, tr: DataHealthTrends, anomalies: List[A
 
 def template_summary(facts: List[str], score: Optional[int]) -> str:
     head = f"Your homelab's data health score is {score}/100." if score is not None else "Weekly data health summary."
-    problems = [f for f in facts[1:] if "fail" in f or "warn" in f or "Unusual" in f or "forecast" in f]
+    problems = [f for f in facts[1:] if " is failing: " in f or " has a warning: " in f or f.startswith("Unusual")
+                or "forecast" in f]
     if not problems:
         return head + " Nothing needs attention this week."
-    return head + f" {len(problems)} thing(s) need a look: " + " ".join(problems[:3])
+    more = f" Plus {len(problems) - 3} more in the details." if len(problems) > 3 else ""
+    return head + " Worth a look: " + " ".join(problems[:3]) + more
 
 
 async def _llm_target(cfg: DataHealthSettings) -> Optional[Tuple[str, str, Optional[str]]]:

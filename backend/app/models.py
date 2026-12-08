@@ -1383,6 +1383,7 @@ ENTITY_ID_PATTERN = r"^[a-z_]+\.[a-z0-9_]+$"
 class TrackedSensor(BaseModel):
     entity_id: str = Field(pattern=ENTITY_ID_PATTERN)
     label: str = Field(default="", max_length=80)
+    unit: str = Field(default="", max_length=20)  # filled in from Home Assistant when left empty
     # Values outside these are flagged; None leaves that side open (defaults come from the unit).
     min_value: Optional[float] = None
     max_value: Optional[float] = None

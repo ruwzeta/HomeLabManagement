@@ -15,6 +15,7 @@ import { Media } from './components/Media';
 import { OsUpdates } from './components/OsUpdates';
 import { Backups } from './components/Backups';
 import { Analytics } from './components/Analytics';
+import { DataHealth } from './components/DataHealth';
 import { Logs } from './components/Logs';
 import { Docs } from './components/Docs';
 import { Files } from './components/Files';
@@ -30,7 +31,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'logs' | 'docs' | 'backups' | 'files';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -48,6 +49,7 @@ export function App() {
   const [securityUpdates, setSecurityUpdates] = useState(0);
   const [openAlerts, setOpenAlerts] = useState(0);
   const [backupProblems, setBackupProblems] = useState(0);
+  const [dataProblems, setDataProblems] = useState(0);
   const [logsTarget, setLogsTarget] = useState<{ nodeId: string; container: string; key: number } | null>(null);
 
   useEffect(() => {
@@ -236,6 +238,7 @@ export function App() {
         securityUpdates={securityUpdates}
         backupProblems={backupProblems}
         openAlerts={openAlerts}
+        dataProblems={dataProblems}
       />
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
@@ -313,6 +316,8 @@ export function App() {
               }}
             />
           )}
+
+          {activeTab === 'datahealth' && <DataHealth onProblemCount={setDataProblems} />}
 
           {activeTab === 'logs' && (
             <Logs

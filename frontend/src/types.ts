@@ -842,12 +842,19 @@ export interface AlertSettings {
   disk_percent: number;
   restart_count: number;
   restart_window_minutes: number;
+  stale_sensors: boolean;
+  disk_forecast_days: number;
+  anomalies: boolean;
+  anomaly_minutes: number;
+  backup_overdue: boolean;
 }
+
+export type AlertKind = 'offline' | 'disk' | 'restarts' | 'stale' | 'forecast' | 'anomaly' | 'backup';
 
 export interface AlertEvent {
   id: string;
   key: string;
-  kind: 'offline' | 'disk' | 'restarts';
+  kind: AlertKind;
   node_id: string;
   title: string;
   message: string;
@@ -1215,3 +1222,163 @@ export type ChatGPTLoginRecord =
   | { type: 'output'; text: string }
   | { type: 'error'; message: string }
   | { type: 'done'; message: string };
+
+// ---------------------------------------------------------------------------
+// Data Health
+// ---------------------------------------------------------------------------
+
+export interface TrackedSensor {
+  entity_id: string;
+  label: string;
+  unit: string;
+  min_value: number | null;
+  max_value: number | null;
+  stale_minutes: number;
+  stuck_hours: number | null;
+}
+
+export type DigestLLMKind = 'none' | 'endpoint' | 'openai_compatible';
+
+export interface DigestLLM {
+  kind: DigestLLMKind;
+  service_id: string | null;
+  base_url: string;
+  model: string;
+  api_key?: string | null;
+}
+
+export interface DataHealthSettings {
+  sensors: TrackedSensor[];
+  digest_enabled: boolean;
+  digest_weekday: number;
+  digest_hour: number;
+  digest_notify: boolean;
+  digest_notify_service: string;
+  llm: DigestLLM;
+  has_api_key?: boolean;
+}
+
+export type HealthStatus = 'pass' | 'warn' | 'fail' | 'unknown';
+export type SourceKind = 'node' | 'container' | 'sensor' | 'backup';
+export type GapCause = 'homeorch_off' | 'offline' | 'unavailable' | 'missing';
+
+export interface QualityIssue {
+  kind: string;
+  severity: 'warn' | 'fail';
+  message: string;
+  ts: number | null;
+}
+
+export interface DataGap {
+  start: number;
+  end: number;
+  cause: GapCause;
+}
+
+export interface Anomaly {
+  source_id: string;
+  source_name: string;
+  metric: string;
+  label: string;
+  unit: string;
+  ts: number;
+  value: number;
+  expected: number;
+  low: number;
+  high: number;
+  started: number;
+  ongoing: boolean;
+}
+
+export interface SourceHealth {
+  id: string;
+  kind: SourceKind;
+  name: string;
+  node_id: string | null;
+  status: HealthStatus;
+  score: number | null;
+  coverage_24h: number | null;
+  coverage_7d: number | null;
+  coverage_30d: number | null;
+  last_seen: number | null;
+  last_value: number | null;
+  last_state: string | null;
+  unit: string;
+  issues: QualityIssue[];
+  gaps: DataGap[];
+}
+
+export interface Digest {
+  id: string;
+  created_at: string;
+  period_start: number;
+  period_end: number;
+  score: number | null;
+  facts: string[];
+  summary: string;
+  model: string;
+  llm_error: string;
+  sent: boolean;
+}
+
+export interface DataHealthOverview {
+  generated_at: number | null;
+  sampling: boolean;
+  score: number | null;
+  status: HealthStatus;
+  homeorch_uptime_24h: number | null;
+  counts: Record<string, number>;
+  sources: SourceHealth[];
+  anomalies: Anomaly[];
+  score_history: { day: string; score: number }[];
+  latest_digest: Digest | null;
+  sensors_configured: number;
+  ha_error: string;
+}
+
+export interface Trend {
+  source_id: string;
+  source_name: string;
+  metric: string;
+  label: string;
+  unit: string;
+  current: number | null;
+  slope_per_day: number | null;
+  limit: number | null;
+  days_to_limit: number | null;
+  points: [number, number][];
+}
+
+export interface WeekComparison {
+  source_id: string;
+  source_name: string;
+  metric: string;
+  label: string;
+  unit: string;
+  this_week: number | null;
+  last_week: number | null;
+  change_percent: number | null;
+}
+
+export interface DataHealthTrends {
+  trends: Trend[];
+  comparisons: WeekComparison[];
+}
+
+export interface SourceSeries {
+  source_id: string;
+  name: string;
+  bucket_seconds: number;
+  ts: number[];
+  lines: { label: string; unit: string; values: (number | null)[] }[];
+  gaps: DataGap[];
+  anomalies: Anomaly[];
+}
+
+export interface HAEntityOption {
+  entity_id: string;
+  name: string;
+  state: string;
+  unit: string;
+  device_class: string;
+}

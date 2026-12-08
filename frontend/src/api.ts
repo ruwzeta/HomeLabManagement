@@ -49,6 +49,12 @@ import type {
   NodeMetricSeries,
   ContainerMetricSeries,
   InsightsSummary,
+  DataHealthOverview,
+  DataHealthSettings,
+  DataHealthTrends,
+  Digest,
+  HAEntityOption,
+  SourceSeries,
   AlertSettings,
   AlertEvent,
   DocsOverview,
@@ -418,6 +424,17 @@ export const api = {
   getAlertSettings: () => json<AlertSettings>('/insights/alert-settings'),
   saveAlertSettings: (cfg: AlertSettings) =>
     json<AlertSettings>('/insights/alert-settings', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getDataHealth: () => json<DataHealthOverview>('/datahealth/overview'),
+  refreshDataHealth: () => json<DataHealthOverview>('/datahealth/refresh', { method: 'POST' }),
+  getDataHealthSeries: (source: string, range: '24h' | '7d' | '30d') =>
+    json<SourceSeries>(`/datahealth/series?source=${enc(source)}&range=${range}`),
+  getDataHealthTrends: () => json<DataHealthTrends>('/datahealth/trends'),
+  getDataHealthSettings: () => json<DataHealthSettings>('/datahealth/settings'),
+  saveDataHealthSettings: (cfg: DataHealthSettings) =>
+    json<DataHealthSettings>('/datahealth/settings', { method: 'PUT', body: JSON.stringify(cfg) }),
+  getHAEntityOptions: () => json<HAEntityOption[]>('/datahealth/ha-entities'),
+  getDigests: (limit = 12) => json<Digest[]>(`/datahealth/digests?limit=${limit}`),
+  createDigest: (send = false) => json<Digest>(`/datahealth/digests?send=${send}`, { method: 'POST' }),
   getDocs: () => json<DocsOverview>('/docs'),
   saveNodeDocs: (nodeId: string, fields: DocFields) =>
     json<unknown>(`/docs/nodes/${enc(nodeId)}`, { method: 'PUT', body: JSON.stringify(fields) }),
