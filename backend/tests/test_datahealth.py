@@ -371,6 +371,20 @@ def test_digest_uses_llm_and_falls_back_to_template(client, ha_mock, monkeypatch
     assert [d.id for d in asyncio.run(db.list_digests())] == [bad.id, good.id]
 
 
+def test_template_digest_flags_failing_container():
+    from app.models import DataHealthOverview, DataHealthTrends, QualityIssue, SourceHealth, WeekComparison
+    ctr = SourceHealth(id="container:n1/sonarr", kind="container", name="sonarr", status="fail",
+                       issues=[QualityIssue(kind="restarts", severity="fail", message="Restarted 9 times in the last hour")])
+    ov = DataHealthOverview(score=80, counts={"pass": 3, "fail": 1}, sources=[ctr])
+    tr = DataHealthTrends(comparisons=[WeekComparison(source_id=ctr.id, source_name="sonarr", metric="restarts",
+                                                      label="Restarts", this_week=9, last_week=0)])
+    facts = datahealth.digest_facts(ov, tr, [], None, [], None)
+    assert any(f.startswith("sonarr (container) is failing") for f in facts)
+    assert not any("restarted 9 times this week" in f for f in facts)
+    summary = datahealth.template_summary(facts, ov.score)
+    assert "Nothing needs attention" not in summary and "sonarr" in summary
+
+
 def test_digest_to_phone_notify_service(client, ha_mock):
     async def run():
         await _setup()

@@ -377,12 +377,16 @@ async def node_history(node_id: str, range_: MetricRange, now: Optional[float] =
 
 
 async def container_history(node_id: str, range_: MetricRange, now: Optional[float] = None,
-                            limit: int = 12) -> List[ContainerMetricSeries]:
-    """The busiest containers on a node (by average CPU, then memory) with their series."""
+                            limit: int = 12, only: Optional[str] = None) -> List[ContainerMetricSeries]:
+    """The busiest containers on a node (by average CPU, then memory) with their series.
+
+    With ``only``, just that container's series (no top-``limit`` cutoff)."""
     since, bucket, hourly = _since(range_, now)
     by_name: Dict[str, ContainerMetricSeries] = {}
     restarts: Dict[str, int] = {}
     for r in await db.container_series(node_id, since, bucket, hourly):
+        if only is not None and r["name"] != only:
+            continue
         series = by_name.setdefault(r["name"], ContainerMetricSeries(name=r["name"]))
         series.points.append(ContainerMetricPoint(**_rounded(
             {k: r[k] for k in ("ts", "cpu_percent", "mem_mb", "net_rx_bps", "net_tx_bps")})))

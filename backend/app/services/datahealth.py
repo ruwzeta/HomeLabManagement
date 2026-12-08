@@ -888,7 +888,7 @@ async def source_series(source_id: str, range_: str, now: Optional[float] = None
         ]
     elif kind == "container":
         node_id, _, ctr = ident.partition("/")
-        for c in await insights.container_history(node_id, "24h" if range_ == "24h" else range_, now_i, limit=50):  # type: ignore[arg-type]
+        for c in await insights.container_history(node_id, "24h" if range_ == "24h" else range_, now_i, only=ctr):  # type: ignore[arg-type]
             if c.name == ctr:
                 series.ts = [p.ts for p in c.points]
                 series.lines = [SeriesLine(label="CPU", unit="%", values=[p.cpu_percent for p in c.points]),
@@ -946,7 +946,8 @@ def digest_facts(ov: DataHealthOverview, tr: DataHealthTrends, anomalies: List[A
         missed = (1 - uptime_week) * 7 * 24
         facts.append(f"HomeOrch's sampler ran {100 * uptime_week:.0f}% of the week"
                      + (f" (about {missed:.0f} h without data)." if missed >= 1 else "."))
-    bad = [s for s in ov.sources if s.status in ("fail", "warn") and s.issues and s.kind != "container"]
+    bad = [s for s in ov.sources if s.status in ("fail", "warn") and s.issues]
+    bad.sort(key=lambda s: (s.status != "fail", s.kind == "container"))
     for s in bad[:8]:
         main = next((i for i in s.issues if i.kind != "gap"), s.issues[0])
         verdict = "is failing" if s.status == "fail" else "has a warning"
@@ -964,7 +965,9 @@ def digest_facts(ov: DataHealthOverview, tr: DataHealthTrends, anomalies: List[A
     failed = [r for r in backup_runs if r.status == "error"]
     if backup_runs:
         facts.append(f"Backups this week: {ok} succeeded, {len(failed)} failed.")
-    restarts = sorted((c for c in tr.comparisons if c.metric == "restarts" and (c.this_week or 0) > 0),
+    flagged = {s.id for s in bad[:8]}
+    restarts = sorted((c for c in tr.comparisons if c.metric == "restarts" and (c.this_week or 0) > 0
+                       and c.source_id not in flagged),
                       key=lambda c: -(c.this_week or 0))[:3]
     for c in restarts:
         facts.append(f"Container {c.source_name} restarted {c.this_week:.0f} times this week.")
