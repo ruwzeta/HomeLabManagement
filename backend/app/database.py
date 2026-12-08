@@ -1084,6 +1084,52 @@ async def node_overview(since_ts: int) -> Dict[str, Dict]:
     return stats
 
 
+async def placement_node_stats(since_ts: int) -> Dict[str, Dict]:
+    """Per node over raw samples since ``since_ts``: share of samples reachable, average and peak
+    CPU %, average and peak memory, and the latest sample's memory, disk and reachability."""
+    async with connect() as db:
+        cursor = await db.execute(
+            """
+            SELECT node_id, COUNT(*) AS samples, AVG(reachable) AS uptime,
+                   AVG(cpu_percent) AS cpu_avg, MAX(cpu_percent) AS cpu_peak,
+                   AVG(mem_used_mb) AS mem_avg, MAX(mem_used_mb) AS mem_peak, MAX(mem_total_mb) AS mem_total
+            FROM node_samples WHERE ts >= ? GROUP BY node_id
+            """,
+            (since_ts,),
+        )
+        stats = {r["node_id"]: dict(r) for r in await cursor.fetchall()}
+        cursor = await db.execute(
+            """
+            SELECT s.node_id, s.ts, s.reachable, s.mem_used_mb, s.mem_total_mb, s.disk_used_gb, s.disk_total_gb
+            FROM node_samples s
+            JOIN (SELECT node_id, MAX(ts) AS ts FROM node_samples WHERE ts >= ? GROUP BY node_id) last
+              ON last.node_id = s.node_id AND last.ts = s.ts
+            """,
+            (since_ts,),
+        )
+        for r in await cursor.fetchall():
+            stats.setdefault(r["node_id"], {"node_id": r["node_id"]}).update(
+                last_ts=r["ts"], last_reachable=r["reachable"], last_mem_used=r["mem_used_mb"],
+                last_mem_total=r["mem_total_mb"], disk_used_gb=r["disk_used_gb"], disk_total_gb=r["disk_total_gb"],
+            )
+    return stats
+
+
+async def placement_container_stats(since_ts: int) -> List[Dict]:
+    """Per (node, container) over raw samples since ``since_ts``: average and peak memory and CPU,
+    and when it was last seen."""
+    async with connect() as db:
+        cursor = await db.execute(
+            """
+            SELECT node_id, name, AVG(mem_mb) AS mem_avg, MAX(mem_mb) AS mem_peak,
+                   AVG(cpu_percent) AS cpu_avg, MAX(cpu_percent) AS cpu_peak, MAX(ts) AS last_ts
+            FROM container_samples WHERE ts >= ? GROUP BY node_id, name
+            """,
+            (since_ts,),
+        )
+        return [dict(r) for r in await cursor.fetchall()]
+
+
 def count_restarts(counts: Iterable[Optional[float]]) -> int:
     """Restarts in a chronological series of restart counts. A drop means the container was
     recreated (its count starts again), so only rises are counted."""

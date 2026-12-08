@@ -4,6 +4,7 @@ import type {
   ServiceAllocation,
   PlanValidation,
   PlanRecommendation,
+  AutoOptimizeResult,
   SSHTestResult,
   StackPreview,
   ContainerInfo,
@@ -211,7 +212,7 @@ export const api = {
 
   // Planner
   validatePlan: () => json<PlanValidation>('/planner/validate'),
-  autoOptimize: () => json<PlanRecommendation[]>('/planner/auto-optimize', { method: 'POST' }),
+  autoOptimize: () => json<AutoOptimizeResult>('/planner/auto-optimize', { method: 'POST' }),
   applyRecommendations: async (recommendations: PlanRecommendation[]) => {
     await apiFetch('/planner/apply-recommendations', { method: 'POST', body: JSON.stringify(recommendations) });
   },

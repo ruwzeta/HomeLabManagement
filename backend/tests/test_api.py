@@ -72,11 +72,36 @@ def test_planner_validation(demo_client):
 
 
 def test_auto_optimize_and_apply(demo_client):
-    recs = demo_client.post("/api/planner/auto-optimize").json()
+    result = demo_client.post("/api/planner/auto-optimize?live=false").json()
+    recs = result["recommendations"]
     by_service = {r["service_id"]: r for r in recs}
     assert by_service["ollama"]["recommended_node_id"] == "node-popos"
+    assert by_service["ollama"]["action"] == "place"
+    assert by_service["ollama"]["factors"]
+    assert len(result["nodes"]) == 4
+    assert any("No Insights metrics" in n for n in result["notes"])
     res = demo_client.post("/api/planner/apply-recommendations", json=recs)
     assert res.status_code == 200
+
+
+def test_auto_optimize_keeps_what_already_runs(demo_client, fake_executor):
+    from app.services import executor as ex
+    ps = (
+        '{"ID":"abc","Names":"ollama","Image":"ollama/ollama:latest","State":"running","Status":"Up 2 days",'
+        '"Ports":"0.0.0.0:11434->11434/tcp","Labels":"com.docker.compose.project=homelab,'
+        'com.docker.compose.service=ollama"}\n'
+        '{"ID":"def","Names":"adguard","Image":"adguard/adguardhome","State":"running","Status":"Up",'
+        '"Ports":"0.0.0.0:3080->3000/tcp","Labels":""}\n'
+    )
+    fake_executor([(r"docker ps", ex.CommandResult(0, ps, ""))])
+    result = demo_client.post("/api/planner/auto-optimize").json()
+    by_service = {r["service_id"]: r for r in result["recommendations"]}
+    # The fake answers for every node, so ollama runs "everywhere": kept once, duplicates flagged.
+    ollama = by_service["ollama"]
+    assert ollama["action"] == "keep"
+    assert any("second copy" in w for w in ollama["warnings"])
+    assert all(n["source"] == "live" for n in result["nodes"])
+    assert all(11434 in n["ports_in_use"] for n in result["nodes"])
 
 
 def test_deploy_preview(demo_client):

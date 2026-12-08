@@ -150,11 +150,57 @@ class ServiceAllocation(BaseModel):
 # Planner
 # ---------------------------------------------------------------------------
 
+class PlacementFactor(BaseModel):
+    """One thing the planner weighed for a node: good for it, bad for it, or just context."""
+    text: str
+    effect: Literal["good", "bad", "info"] = "info"
+
+
+class PlacementAlternative(BaseModel):
+    node_id: str
+    node_name: str
+    score: float
+    # The main reason it lost (or "" when it was nearly as good).
+    summary: str = ""
+
+
 class PlanRecommendation(BaseModel):
     service_id: str
     recommended_node_id: str
     reason: str
     confidence: float
+    # keep: already running there, so leave it. place: not running anywhere yet.
+    action: Literal["keep", "place"] = "place"
+    # Node the plan had it on before (None when unassigned).
+    current_node_id: Optional[str] = None
+    factors: list[PlacementFactor] = []
+    alternatives: list[PlacementAlternative] = []
+    warnings: list[str] = []
+
+
+class NodePlacementSummary(BaseModel):
+    """What the planner knew about a node when it placed services."""
+    node_id: str
+    node_name: str
+    reachable: Optional[bool] = None
+    # "metrics" = Insights history, "live" = only a container list, "spec" = node specs only.
+    source: Literal["metrics", "live", "spec"] = "spec"
+    mem_used_mb: Optional[float] = None
+    mem_total_mb: Optional[float] = None
+    cpu_avg_percent: Optional[float] = None
+    cpu_peak_percent: Optional[float] = None
+    disk_free_gb: Optional[float] = None
+    uptime_percent: Optional[float] = None
+    containers: list[str] = []
+    # Catalog services found running here that the plan does not have on this node.
+    unplanned_services: list[str] = []
+    ports_in_use: list[int] = []
+
+
+class AutoOptimizeResult(BaseModel):
+    recommendations: list[PlanRecommendation]
+    nodes: list[NodePlacementSummary] = []
+    notes: list[str] = []
 
 
 class NodeResourceUsage(BaseModel):

@@ -1,11 +1,12 @@
 from typing import List
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.database import get_all_allocations, get_all_nodes, load_catalog, save_allocation
-from app.models import PlanRecommendation, PlanValidation, ServiceAllocation
+from app.models import AutoOptimizeResult, PlanRecommendation, PlanValidation, ServiceAllocation
 from app.services.catalog import catalog_map
-from app.services.planner import auto_optimize_plan, validate_plan
+from app.services.placement import gather_context
+from app.services.planner import optimize_placement, validate_plan
 
 router = APIRouter(prefix="/api/planner", tags=["Planner"])
 
@@ -18,13 +19,15 @@ async def get_plan_validation():
     return validate_plan(nodes, allocations, catalog_map(catalog))
 
 
-@router.post("/auto-optimize", response_model=List[PlanRecommendation])
-async def get_auto_optimization():
-    """Recommends a node for every enabled service (or the default set when none are enabled)."""
+@router.post("/auto-optimize", response_model=AutoOptimizeResult)
+async def get_auto_optimization(live: bool = Query(default=True, description="List running containers on each node")):
+    """Recommends a node for every enabled service (or the default set when none are enabled),
+    taking into account what already runs on each node."""
     nodes = await get_all_nodes()
     catalog = await load_catalog()
     allocations = await get_all_allocations()
-    return auto_optimize_plan(nodes, catalog, allocations)
+    context = await gather_context(nodes, live=live)
+    return optimize_placement(nodes, catalog, allocations, context)
 
 
 @router.post("/apply-recommendations")

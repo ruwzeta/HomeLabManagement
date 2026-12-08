@@ -10,7 +10,8 @@ import {
   Settings,
   HardDrive
 } from 'lucide-react';
-import { Node, ServiceTemplate, ServiceAllocation, PlanValidation, PlanRecommendation } from '../types';
+import { Node, ServiceTemplate, ServiceAllocation, PlanValidation, AutoOptimizeResult } from '../types';
+import { PlacementRecommendations } from './PlacementRecommendations';
 import { ConflictAlerts } from './ConflictAlerts';
 import { CATEGORY_LABELS } from '../categories';
 import type { ServiceCategory } from '../types';
@@ -22,8 +23,9 @@ interface PlannerBoardProps {
   validation: PlanValidation | null;
   onUpdateAllocation: (alloc: ServiceAllocation) => void;
   onAutoOptimize: () => void;
-  recommendations: PlanRecommendation[] | null;
+  optimization: AutoOptimizeResult | null;
   onApplyRecommendations: () => void;
+  onDismissRecommendations: () => void;
   isOptimizing: boolean;
 }
 
@@ -34,8 +36,9 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
   validation,
   onUpdateAllocation,
   onAutoOptimize,
-  recommendations,
+  optimization,
   onApplyRecommendations,
+  onDismissRecommendations,
   isOptimizing,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -99,7 +102,7 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
             <span>Intelligent Homelab Placement Planner</span>
           </h1>
           <p className="text-xs text-gray-300 mt-1">
-            Enable services and assign them to nodes. The engine detects port collisions, balances RAM/CPU quotas, matches GPUs and VRAM, and checks dependencies.
+            Enable services and assign them to nodes. Auto-Optimize starts from what already runs on each node (measured RAM, CPU and disk, ports in use, existing copies) and then matches GPUs, dependencies and shared volumes.
           </p>
         </div>
 
@@ -115,40 +118,14 @@ export const PlannerBoard: React.FC<PlannerBoardProps> = ({
         </div>
       </div>
 
-      {/* Recommendations Modal/Banner if available */}
-      {recommendations && recommendations.length > 0 && (
-        <div className="p-5 rounded-2xl bg-cyan-950/40 border border-cyan-800/60 shadow-lg">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center space-x-2">
-              <Sparkles className="w-5 h-5 text-cyan-400" />
-              <h2 className="text-base font-bold text-white">Recommended Optimal Placement Layout</h2>
-            </div>
-            <button
-              onClick={onApplyRecommendations}
-              className="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-semibold transition-colors"
-            >
-              Apply All Recommendations
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-60 overflow-y-auto pr-1">
-            {recommendations.map((rec) => {
-              const svc = catalog.find((s) => s.id === rec.service_id);
-              const node = nodeMap.get(rec.recommended_node_id);
-              return (
-                <div key={rec.service_id} className="p-3 rounded-lg bg-dark-900/90 border border-cyan-900/50 text-xs">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-cyan-300">{svc?.name || rec.service_id}</span>
-                    <span className="px-2 py-0.5 rounded bg-dark-800 text-gray-200 font-mono">
-                      ➔ {node?.name}
-                    </span>
-                  </div>
-                  <p className="text-gray-400">{rec.reason}</p>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+      {optimization && (
+        <PlacementRecommendations
+          result={optimization}
+          nodes={nodes}
+          catalog={catalog}
+          onApply={onApplyRecommendations}
+          onDismiss={onDismissRecommendations}
+        />
       )}
 
       {/* Validation & Conflict Alerts */}
