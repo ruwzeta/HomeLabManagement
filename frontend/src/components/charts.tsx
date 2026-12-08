@@ -57,11 +57,17 @@ export const LineChart: React.FC<{
   const [hover, setHover] = useState<number | null>(null);
 
   const hasData = series.some((s) => s.values.some((v) => v !== null));
+  const nums = useMemo(() => series.flatMap((s) => s.values.filter((v): v is number => v !== null)), [series]);
+  // Zero-based unless a value is negative (e.g. outdoor temperatures below 0 °C).
+  const min = useMemo(() => {
+    const low = Math.min(0, ...nums);
+    return low < 0 ? -niceMax(-low * 1.1) : 0;
+  }, [nums]);
   const max = useMemo(() => {
     if (yMax !== undefined) return yMax;
-    const peak = Math.max(0, ...series.flatMap((s) => s.values.filter((v): v is number => v !== null)));
-    return niceMax(peak * 1.1);
-  }, [series, yMax]);
+    const peak = Math.max(0, ...nums);
+    return peak > 0 || min === 0 ? niceMax(peak * 1.1) : 0;
+  }, [nums, yMax, min]);
 
   const innerW = Math.max(10, width - PAD.left - PAD.right);
   const innerH = height - PAD.top - PAD.bottom;
@@ -69,7 +75,8 @@ export const LineChart: React.FC<{
   const t1 = ts.length ? ts[ts.length - 1] : 1;
   const span = Math.max(bucketSeconds, t1 - t0);
   const x = (t: number) => PAD.left + ((t - t0) / span) * innerW;
-  const y = (v: number) => PAD.top + innerH - (Math.min(v, max) / max) * innerH;
+  const range = max - min || 1;
+  const y = (v: number) => PAD.top + innerH - ((Math.max(min, Math.min(v, max)) - min) / range) * innerH;
 
   const paths = series.map((s) => {
     let d = '';
@@ -85,7 +92,7 @@ export const LineChart: React.FC<{
     return d;
   });
 
-  const ticks = [0, max / 2, max];
+  const ticks = [min, (min + max) / 2, max];
   const xTicks = width > 0 && ts.length > 1 ? [t0, t0 + span / 2, t1] : [];
 
   const onMove = (e: React.MouseEvent<SVGRectElement>) => {
