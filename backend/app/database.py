@@ -13,7 +13,7 @@ import aiosqlite
 
 from app.config import settings
 from app.models import (
-    AlertEvent, BackupJob, BackupRun, BackupTarget, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
+    AlertEvent, Anomaly, BackupJob, Digest, BackupRun, BackupTarget, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
     ServiceTemplate, UpdateRun,
 )
 from app.services.catalog import BUILTIN_IDS, merge_catalog
@@ -233,6 +233,84 @@ async def init_db() -> None:
                 )
             """)
             await db.execute(f"CREATE INDEX IF NOT EXISTS {table}_ts ON {table} (ts)")
+        for table in ("node_samples_daily",):
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    node_id TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    reachable REAL NOT NULL,
+                    {node_metric_cols}, cpu_max REAL, disk_used_max REAL, samples INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (node_id, ts)
+                )
+            """)
+        await db.execute(f"""
+            CREATE TABLE IF NOT EXISTS container_samples_daily (
+                node_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                {container_metric_cols},
+                restarts INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (node_id, name, ts)
+            )
+        """)
+        # Home Assistant sensors: a number in value, or a text state (also "unavailable", "unknown",
+        # "missing" when the entity is gone). updated_ts is when HA last heard from the sensor.
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS sensor_samples (
+                entity_id TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                value REAL,
+                state TEXT,
+                updated_ts INTEGER,
+                changed_ts INTEGER,
+                PRIMARY KEY (entity_id, ts)
+            )
+        """)
+        await db.execute("CREATE INDEX IF NOT EXISTS sensor_samples_ts ON sensor_samples (ts)")
+        for table in ("sensor_samples_hourly", "sensor_samples_daily"):
+            await db.execute(f"""
+                CREATE TABLE IF NOT EXISTS {table} (
+                    entity_id TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    value REAL,
+                    value_min REAL,
+                    value_max REAL,
+                    samples INTEGER NOT NULL DEFAULT 0,
+                    good INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (entity_id, ts)
+                )
+            """)
+        # One row per sampler run: tells "HomeOrch was off" apart from "the source didn't answer".
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS collector_runs (
+                ts INTEGER PRIMARY KEY,
+                nodes INTEGER NOT NULL DEFAULT 0,
+                sensors INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS health_daily (
+                day TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS anomaly_events (
+                id TEXT PRIMARY KEY,
+                key TEXT NOT NULL,
+                started INTEGER NOT NULL,
+                ended INTEGER,
+                data TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS digests (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                data TEXT NOT NULL
+            )
+        """)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS alert_events (
                 id TEXT PRIMARY KEY,
@@ -313,6 +391,11 @@ async def _seed_demo() -> None:
             node_id=node_id,
             enabled=bool(node_id) and svc.default_enabled,
         ))
+    from app.services import datahealth_demo
+    try:
+        await datahealth_demo.seed()
+    except Exception:  # noqa: BLE001 - the demo still works without the synthetic history
+        logger.exception("Seeding demo Data Health history failed")
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +592,19 @@ async def set_secret(name: str, value: str) -> None:
             "INSERT INTO secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
             (name, value),
         )
+        await db.commit()
+
+
+async def get_secret(name: str) -> Optional[str]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT value FROM secrets WHERE name = ?", (name,))
+        r = await cursor.fetchone()
+        return r["value"] if r else None
+
+
+async def delete_secret(name: str) -> None:
+    async with connect() as db:
+        await db.execute("DELETE FROM secrets WHERE name = ?", (name,))
         await db.commit()
 
 
@@ -1054,3 +1150,315 @@ async def prune_alerts(before_iso: str) -> None:
         await db.execute(
             "DELETE FROM alert_events WHERE resolved_at IS NOT NULL AND resolved_at < ?", (before_iso,))
         await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Data Health: HA sensor samples, sampler heartbeat, daily rollups, anomalies, digests
+# ---------------------------------------------------------------------------
+
+# Text states that mean "no usable reading". Anything else counts as a good sample.
+BAD_STATES = ("unavailable", "unknown", "missing")
+# Text states that mean idle / off, for "active hours" of media players and presence-like sensors.
+IDLE_STATES = ("off", "offline", "idle", "standby", "away", "not_home", "paused", "snooze", "none", "")
+
+
+async def save_sensor_samples(rows: List[Dict]) -> None:
+    if not rows:
+        return
+    cols = ["entity_id", "ts", "value", "state", "updated_ts", "changed_ts"]
+    async with connect() as db:
+        await db.executemany(
+            f"INSERT OR REPLACE INTO sensor_samples ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            [[r.get(c) for c in cols] for r in rows],
+        )
+        await db.commit()
+
+
+async def save_heartbeat(ts: int, nodes: int, sensors: int) -> None:
+    async with connect() as db:
+        await db.execute("INSERT OR REPLACE INTO collector_runs (ts, nodes, sensors) VALUES (?, ?, ?)",
+                         (ts, nodes, sensors))
+        await db.commit()
+
+
+def _sensor_rollup_select(source: str, bucket: int, hourly_source: bool) -> str:
+    bad = ", ".join(f"'{s}'" for s in BAD_STATES)
+    idle = ", ".join(f"'{s}'" for s in IDLE_STATES + BAD_STATES)
+    if hourly_source:
+        return (
+            f"SELECT entity_id, (ts / {bucket}) * {bucket}, "
+            "SUM(value * good) / NULLIF(SUM(CASE WHEN value IS NOT NULL THEN good END), 0), "
+            "MIN(value_min), MAX(value_max), SUM(samples), SUM(good), SUM(active) "
+            f"FROM {source} WHERE ts >= ? AND ts < ? GROUP BY entity_id, ts / {bucket}"
+        )
+    return (
+        f"SELECT entity_id, (ts / {bucket}) * {bucket}, AVG(value), MIN(value), MAX(value), COUNT(*), "
+        f"SUM(CASE WHEN value IS NOT NULL OR (state IS NOT NULL AND state NOT IN ({bad})) THEN 1 ELSE 0 END), "
+        f"SUM(CASE WHEN value IS NULL AND state IS NOT NULL AND LOWER(state) NOT IN ({idle}) THEN 1 ELSE 0 END) "
+        f"FROM {source} WHERE ts >= ? AND ts < ? GROUP BY entity_id, ts / {bucket}"
+    )
+
+
+async def roll_up_sensor_hours(since_ts: int, until_ts: int) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO sensor_samples_hourly "
+            "(entity_id, ts, value, value_min, value_max, samples, good, active) "
+            + _sensor_rollup_select("sensor_samples", 3600, False),
+            (since_ts, until_ts),
+        )
+        await db.commit()
+
+
+async def roll_up_days(since_ts: int, until_ts: int) -> None:
+    """Rolls complete UTC days in [since_ts, until_ts) of the hourly tables into the daily ones."""
+    w = "samples"
+    node_avgs = ", ".join(_weighted_avg(c, w) for c in NODE_METRIC_COLUMNS)
+    ctr_avgs = ", ".join(f"AVG({c})" for c in CONTAINER_METRIC_COLUMNS)
+    async with connect() as db:
+        await db.execute(
+            f"INSERT OR REPLACE INTO node_samples_daily "
+            f"(node_id, ts, reachable, {', '.join(NODE_METRIC_COLUMNS)}, cpu_max, disk_used_max, samples) "
+            f"SELECT node_id, (ts / 86400) * 86400, {_weighted_avg('reachable', w)}, {node_avgs}, "
+            "MAX(cpu_max), MAX(disk_used_gb), SUM(samples) FROM node_samples_hourly "
+            "WHERE ts >= ? AND ts < ? GROUP BY node_id, ts / 86400",
+            (since_ts, until_ts),
+        )
+        await db.execute(
+            f"INSERT OR REPLACE INTO container_samples_daily "
+            f"(node_id, name, ts, {', '.join(CONTAINER_METRIC_COLUMNS)}, restarts) "
+            f"SELECT node_id, name, (ts / 86400) * 86400, {ctr_avgs}, SUM(restarts) FROM container_samples_hourly "
+            "WHERE ts >= ? AND ts < ? GROUP BY node_id, name, ts / 86400",
+            (since_ts, until_ts),
+        )
+        await db.execute(
+            "INSERT OR REPLACE INTO sensor_samples_daily "
+            "(entity_id, ts, value, value_min, value_max, samples, good, active) "
+            + _sensor_rollup_select("sensor_samples_hourly", 86400, True),
+            (since_ts, until_ts),
+        )
+        await db.commit()
+
+
+async def last_rolled_day() -> Optional[int]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT MAX(ts) AS ts FROM node_samples_daily")
+        r = await cursor.fetchone()
+    return r["ts"] if r else None
+
+
+async def last_rolled_sensor_hour() -> Optional[int]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT MAX(ts) AS ts FROM sensor_samples_hourly")
+        r = await cursor.fetchone()
+    return r["ts"] if r else None
+
+
+async def prune_data_health(raw_before: int, hourly_before: int, daily_before: int, heartbeat_before: int) -> None:
+    daily_iso = datetime.fromtimestamp(daily_before, timezone.utc).isoformat(timespec="seconds")
+    async with connect() as db:
+        await db.execute("DELETE FROM sensor_samples WHERE ts < ?", (raw_before,))
+        await db.execute("DELETE FROM sensor_samples_hourly WHERE ts < ?", (hourly_before,))
+        for table in ("node_samples_daily", "container_samples_daily", "sensor_samples_daily"):
+            await db.execute(f"DELETE FROM {table} WHERE ts < ?", (daily_before,))
+        await db.execute("DELETE FROM collector_runs WHERE ts < ?", (heartbeat_before,))
+        await db.execute("DELETE FROM anomaly_events WHERE started < ? AND ended IS NOT NULL", (daily_before,))
+        await db.execute("DELETE FROM digests WHERE created_at < ?", (daily_iso,))
+        await db.execute("DELETE FROM health_daily WHERE day < ?", (daily_iso[:10],))
+        await db.commit()
+
+
+async def heartbeat_times(since_ts: int) -> List[int]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT ts FROM collector_runs WHERE ts >= ? ORDER BY ts", (since_ts,))
+        return [r["ts"] for r in await cursor.fetchall()]
+
+
+async def heartbeat_count(since_ts: int, until_ts: int = 2 ** 62) -> Dict[str, Optional[int]]:
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT COUNT(*) AS n, MIN(ts) AS first FROM collector_runs WHERE ts >= ? AND ts < ?", (since_ts, until_ts))
+        r = await cursor.fetchone()
+        cursor = await db.execute("SELECT MIN(ts) AS first FROM collector_runs")
+        first_ever = (await cursor.fetchone())["first"]
+    return {"count": r["n"], "first": r["first"], "first_ever": first_ever}
+
+
+async def node_raw_rows(since_ts: int) -> List[Dict]:
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT node_id, ts, reachable, cpu_percent, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, "
+            "gpu_temp_c FROM node_samples WHERE ts >= ? ORDER BY node_id, ts", (since_ts,))
+        return [dict(r) for r in await cursor.fetchall()]
+
+
+async def sensor_raw_rows(since_ts: int, entity_ids: Optional[List[str]] = None) -> List[Dict]:
+    query = "SELECT entity_id, ts, value, state, updated_ts, changed_ts FROM sensor_samples WHERE ts >= ?"
+    params: list = [since_ts]
+    if entity_ids is not None:
+        if not entity_ids:
+            return []
+        query += f" AND entity_id IN ({', '.join('?' for _ in entity_ids)})"
+        params.extend(entity_ids)
+    async with connect() as db:
+        cursor = await db.execute(query + " ORDER BY entity_id, ts", params)
+        return [dict(r) for r in await cursor.fetchall()]
+
+
+async def container_latest(since_ts: int) -> List[Dict]:
+    """Per container seen since a time: last sample time, values and sample count."""
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT s.node_id, s.name, s.ts AS last_ts, s.cpu_percent, s.mem_mb, agg.n FROM container_samples s "
+            "JOIN (SELECT node_id, name, MAX(ts) AS ts, COUNT(*) AS n FROM container_samples WHERE ts >= ? "
+            "      GROUP BY node_id, name) agg ON agg.node_id = s.node_id AND agg.name = s.name AND agg.ts = s.ts",
+            (since_ts,))
+        return [dict(r) for r in await cursor.fetchall()]
+
+
+async def coverage_counts(since_ts: int) -> Dict[str, Dict[str, float]]:
+    """Good samples and the first sample time per source since a time, from the hourly tables plus
+    the raw samples of hours not rolled up yet. Keys: node:<id>, sensor:<entity id>."""
+    out: Dict[str, Dict[str, float]] = {}
+    async with connect() as db:
+        cursor = await db.execute("SELECT COALESCE(MAX(ts), 0) + 3600 AS t FROM node_samples_hourly")
+        node_until = max((await cursor.fetchone())["t"], since_ts)
+        cursor = await db.execute(
+            "SELECT node_id, SUM(good) AS good, MIN(ts) AS first FROM ("
+            " SELECT node_id, reachable * samples AS good, ts FROM node_samples_hourly WHERE ts >= ?"
+            " UNION ALL SELECT node_id, reachable AS good, ts FROM node_samples WHERE ts >= ?"
+            ") GROUP BY node_id", (since_ts, node_until))
+        for r in await cursor.fetchall():
+            out[f"node:{r['node_id']}"] = {"good": r["good"] or 0, "first": r["first"]}
+        cursor = await db.execute("SELECT COALESCE(MAX(ts), 0) + 3600 AS t FROM sensor_samples_hourly")
+        sensor_until = max((await cursor.fetchone())["t"], since_ts)
+        bad = ", ".join(f"'{s}'" for s in BAD_STATES)
+        cursor = await db.execute(
+            "SELECT entity_id, SUM(good) AS good, MIN(ts) AS first FROM ("
+            " SELECT entity_id, good, ts FROM sensor_samples_hourly WHERE ts >= ?"
+            " UNION ALL SELECT entity_id, CASE WHEN value IS NOT NULL OR (state IS NOT NULL AND state NOT IN"
+            f" ({bad})) THEN 1 ELSE 0 END AS good, ts FROM sensor_samples WHERE ts >= ?"
+            ") GROUP BY entity_id", (since_ts, sensor_until))
+        for r in await cursor.fetchall():
+            out[f"sensor:{r['entity_id']}"] = {"good": r["good"] or 0, "first": r["first"]}
+    return out
+
+
+async def hourly_metric_rows(since_ts: int) -> Dict[str, List[Dict]]:
+    """Hourly rows of every source since a time, for baselines and week comparisons."""
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT node_id, ts, reachable, samples, cpu_percent, mem_used_mb, mem_total_mb, gpu_temp_c, "
+            "disk_used_gb, disk_total_gb FROM node_samples_hourly WHERE ts >= ? ORDER BY ts", (since_ts,))
+        nodes = [dict(r) for r in await cursor.fetchall()]
+        cursor = await db.execute(
+            "SELECT node_id, name, ts, cpu_percent, mem_mb, restarts FROM container_samples_hourly "
+            "WHERE ts >= ? ORDER BY ts", (since_ts,))
+        containers = [dict(r) for r in await cursor.fetchall()]
+        cursor = await db.execute(
+            "SELECT entity_id, ts, value, samples, good, active FROM sensor_samples_hourly WHERE ts >= ? ORDER BY ts",
+            (since_ts,))
+        sensors = [dict(r) for r in await cursor.fetchall()]
+    return {"nodes": nodes, "containers": containers, "sensors": sensors}
+
+
+async def recent_metric_rows(since_ts: int) -> Dict[str, List[Dict]]:
+    """Raw rows since a time (minutes), for the "now" side of anomaly checks."""
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT node_id, ts, cpu_percent, mem_used_mb, mem_total_mb, gpu_temp_c FROM node_samples "
+            "WHERE ts >= ? AND reachable > 0 ORDER BY ts", (since_ts,))
+        nodes = [dict(r) for r in await cursor.fetchall()]
+        cursor = await db.execute(
+            "SELECT node_id, name, ts, cpu_percent, mem_mb FROM container_samples WHERE ts >= ? ORDER BY ts",
+            (since_ts,))
+        containers = [dict(r) for r in await cursor.fetchall()]
+        cursor = await db.execute(
+            "SELECT entity_id, ts, value FROM sensor_samples WHERE ts >= ? AND value IS NOT NULL ORDER BY ts",
+            (since_ts,))
+        sensors = [dict(r) for r in await cursor.fetchall()]
+    return {"nodes": nodes, "containers": containers, "sensors": sensors}
+
+
+async def daily_metric_rows(since_ts: int) -> Dict[str, List[Dict]]:
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT node_id, ts, disk_used_gb, disk_total_gb, mem_used_mb, mem_total_mb, cpu_percent "
+            "FROM node_samples_daily WHERE ts >= ? ORDER BY ts", (since_ts,))
+        nodes = [dict(r) for r in await cursor.fetchall()]
+        cursor = await db.execute(
+            "SELECT entity_id, ts, value FROM sensor_samples_daily WHERE ts >= ? AND value IS NOT NULL ORDER BY ts",
+            (since_ts,))
+        sensors = [dict(r) for r in await cursor.fetchall()]
+    return {"nodes": nodes, "sensors": sensors}
+
+
+async def sensor_series(entity_id: str, since_ts: int, bucket: int, table: str) -> List[Dict]:
+    source = {"raw": "sensor_samples", "hourly": "sensor_samples_hourly", "daily": "sensor_samples_daily"}[table]
+    weight = "1" if table == "raw" else "good"
+    async with connect() as db:
+        cursor = await db.execute(
+            f"SELECT (ts / ?) * ? AS ts, {_weighted_avg('value', weight)} AS value FROM {source} "
+            "WHERE entity_id = ? AND ts >= ? GROUP BY ts / ? ORDER BY ts",
+            (bucket, bucket, entity_id, since_ts, bucket))
+        return [dict(r) for r in await cursor.fetchall()]
+
+
+async def save_health_day(day: str, data: str) -> None:
+    async with connect() as db:
+        await db.execute("INSERT OR REPLACE INTO health_daily (day, data) VALUES (?, ?)", (day, data))
+        await db.commit()
+
+
+async def health_days(since_day: str) -> List[Dict]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT day, data FROM health_daily WHERE day >= ? ORDER BY day", (since_day,))
+        return [{"day": r["day"], "data": json.loads(r["data"])} for r in await cursor.fetchall()]
+
+
+async def save_anomaly_event(event_id: str, key: str, anomaly: Anomaly, ended: Optional[int]) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO anomaly_events (id, key, started, ended, data) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET ended=excluded.ended, data=excluded.data",
+            (event_id, key, anomaly.started, ended, anomaly.model_dump_json()),
+        )
+        await db.commit()
+
+
+async def open_anomaly_events() -> Dict[str, Dict]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT id, key, data FROM anomaly_events WHERE ended IS NULL")
+        return {r["key"]: {"id": r["id"], "anomaly": Anomaly.model_validate_json(r["data"])}
+                for r in await cursor.fetchall()}
+
+
+async def anomaly_events_since(since_ts: int, source_id: Optional[str] = None) -> List[Anomaly]:
+    query = "SELECT data, ended FROM anomaly_events WHERE (ended IS NULL OR ended >= ?)"
+    params: list = [since_ts]
+    if source_id:
+        query += " AND key LIKE ?"
+        params.append(f"{source_id}|%")
+    async with connect() as db:
+        cursor = await db.execute(query + " ORDER BY started DESC", params)
+        out = []
+        for r in await cursor.fetchall():
+            a = Anomaly.model_validate_json(r["data"])
+            a.ongoing = r["ended"] is None
+            out.append(a)
+        return out
+
+
+async def save_digest(digest: Digest) -> None:
+    async with connect() as db:
+        await db.execute(
+            "INSERT INTO digests (id, created_at, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (digest.id, digest.created_at, digest.model_dump_json()),
+        )
+        await db.commit()
+
+
+async def list_digests(limit: int = 20) -> List[Digest]:
+    async with connect() as db:
+        cursor = await db.execute("SELECT data FROM digests ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
+        return [Digest.model_validate_json(r["data"]) for r in await cursor.fetchall()]

@@ -14,6 +14,10 @@ import {
   WifiOff,
   HardDrive,
   RotateCcw,
+  SignalZero,
+  TrendingUp,
+  Activity,
+  Archive,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -57,7 +61,15 @@ function ago(iso: string): string {
   return `${Math.round(mins / 1440)} days ago`;
 }
 
-const ALERT_ICON = { offline: WifiOff, disk: HardDrive, restarts: RotateCcw };
+const ALERT_ICON = {
+  offline: WifiOff,
+  disk: HardDrive,
+  restarts: RotateCcw,
+  stale: SignalZero,
+  forecast: TrendingUp,
+  anomaly: Activity,
+  backup: Archive,
+};
 
 export const Analytics: React.FC<{
   nodes: Node[];
@@ -289,6 +301,54 @@ export const Analytics: React.FC<{
                 className={`${inputCls} w-16`}
                 value={settings.restart_window_minutes}
                 onChange={(e) => setSettings({ ...settings, restart_window_minutes: Number(e.target.value) })}
+              />
+              min
+            </label>
+            <div className="sm:col-span-2 lg:col-span-3 pt-2 mt-1 border-t border-dark-700 text-[11px] uppercase tracking-wider text-gray-500">
+              Data Health
+            </div>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.stale_sensors}
+                onChange={(e) => setSettings({ ...settings, stale_sensors: e.target.checked })}
+              />
+              Tracked sensor stale or unavailable
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.backup_overdue}
+                onChange={(e) => setSettings({ ...settings, backup_overdue: e.target.checked })}
+              />
+              Backup overdue
+            </label>
+            <label className="flex items-center gap-2">
+              Disk forecast full within
+              <input
+                type="number"
+                min={0}
+                max={365}
+                className={`${inputCls} w-16`}
+                value={settings.disk_forecast_days}
+                onChange={(e) => setSettings({ ...settings, disk_forecast_days: Number(e.target.value) })}
+              />
+              days (0 = off)
+            </label>
+            <label className="flex items-center gap-2 flex-wrap">
+              <input
+                type="checkbox"
+                checked={settings.anomalies}
+                onChange={(e) => setSettings({ ...settings, anomalies: e.target.checked })}
+              />
+              Anomaly lasting
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                className={`${inputCls} w-16`}
+                value={settings.anomaly_minutes}
+                onChange={(e) => setSettings({ ...settings, anomaly_minutes: Number(e.target.value) })}
               />
               min
             </label>

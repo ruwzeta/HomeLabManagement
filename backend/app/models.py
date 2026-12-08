@@ -820,16 +820,22 @@ class AlertSettings(BaseModel):
     disk_percent: int = Field(default=90, ge=50, le=100)
     restart_count: int = Field(default=3, ge=1, le=100)
     restart_window_minutes: int = Field(default=15, ge=5, le=1440)
+    # Data Health alerts
+    stale_sensors: bool = True  # a tracked HA sensor stale or unavailable past its threshold
+    disk_forecast_days: int = Field(default=14, ge=0, le=365)  # 0 turns the forecast alert off
+    anomalies: bool = True
+    anomaly_minutes: int = Field(default=15, ge=5, le=1440)
+    backup_overdue: bool = True
 
 
-AlertKind = Literal["offline", "disk", "restarts"]
+AlertKind = Literal["offline", "disk", "restarts", "stale", "forecast", "anomaly", "backup"]
 
 
 class AlertEvent(BaseModel):
     id: str
     key: str  # one open event per key, e.g. "disk:<node id>"
     kind: AlertKind
-    node_id: str
+    node_id: str  # empty for alerts about a Home Assistant sensor or a backup job
     title: str
     message: str
     started_at: str
@@ -1365,3 +1371,190 @@ class AgentDashboardLogin(BaseModel):
     url: Optional[str] = None
     username: str
     password: str
+
+
+# ---------------------------------------------------------------------------
+# Data Health: quality checks, trends, anomalies and the weekly digest
+# ---------------------------------------------------------------------------
+
+ENTITY_ID_PATTERN = r"^[a-z_]+\.[a-z0-9_]+$"
+
+
+class TrackedSensor(BaseModel):
+    entity_id: str = Field(pattern=ENTITY_ID_PATTERN)
+    label: str = Field(default="", max_length=80)
+    unit: str = Field(default="", max_length=20)  # filled in from Home Assistant when left empty
+    # Values outside these are flagged; None leaves that side open (defaults come from the unit).
+    min_value: Optional[float] = None
+    max_value: Optional[float] = None
+    # Stale: Home Assistant has had no report from it for this long.
+    stale_minutes: int = Field(default=60, ge=1, le=10080)
+    # Stuck: still reporting, but the value hasn't changed for this long. None = don't check.
+    stuck_hours: Optional[int] = Field(default=None, ge=1, le=720)
+
+
+DigestLLMKind = Literal["none", "endpoint", "openai_compatible"]
+
+
+class DigestLLM(BaseModel):
+    kind: DigestLLMKind = "none"
+    service_id: Optional[str] = None  # an LLM endpoint HomeOrch knows (kind "endpoint")
+    base_url: str = Field(default="", pattern=r"^(https?://[^\s]+)?$")  # kind "openai_compatible"
+    model: str = Field(default="", max_length=200)
+    api_key: Optional[str] = None  # write-only, kept as a secret
+
+
+class DataHealthSettings(BaseModel):
+    sensors: list[TrackedSensor] = Field(default_factory=list, max_length=200)
+    digest_enabled: bool = True
+    digest_weekday: int = Field(default=0, ge=0, le=6)  # 0 = Monday, local time (TZ)
+    digest_hour: int = Field(default=8, ge=0, le=23)
+    digest_notify: bool = True
+    # e.g. "notify.mobile_app_pixel_8" for a phone push; empty = an HA persistent notification
+    digest_notify_service: str = Field(default="", pattern=r"^(notify\.[a-z0-9_]+)?$")
+    llm: DigestLLM = DigestLLM()
+
+
+class DataHealthSettingsPublic(DataHealthSettings):
+    has_api_key: bool = False
+
+
+HealthStatus = Literal["pass", "warn", "fail", "unknown"]
+SourceKind = Literal["node", "container", "sensor", "backup"]
+IssueKind = Literal[
+    "gap", "stale", "stuck", "unavailable", "out_of_range", "spike", "duplicate",
+    "backup_overdue", "backup_failed", "restarts",
+]
+GapCause = Literal["homeorch_off", "offline", "unavailable", "missing"]
+
+
+class QualityIssue(BaseModel):
+    kind: IssueKind
+    severity: Literal["warn", "fail"]
+    message: str
+    ts: Optional[int] = None
+
+
+class DataGap(BaseModel):
+    start: int  # unix seconds
+    end: int
+    cause: GapCause
+
+
+class Anomaly(BaseModel):
+    source_id: str
+    source_name: str
+    metric: str
+    label: str
+    unit: str = ""
+    ts: int
+    value: float
+    expected: float
+    low: float
+    high: float
+    started: int
+    ongoing: bool = True
+
+
+class SourceHealth(BaseModel):
+    id: str  # node:<id> | container:<node id>/<name> | sensor:<entity id> | backup:<job id>
+    kind: SourceKind
+    name: str
+    node_id: Optional[str] = None
+    status: HealthStatus = "unknown"
+    score: Optional[int] = None
+    coverage_24h: Optional[float] = None  # 0-1
+    coverage_7d: Optional[float] = None
+    coverage_30d: Optional[float] = None
+    last_seen: Optional[int] = None
+    last_value: Optional[float] = None
+    last_state: Optional[str] = None
+    unit: str = ""
+    issues: list[QualityIssue] = []
+    gaps: list[DataGap] = []  # the last 7 days, newest first
+
+
+class HealthDay(BaseModel):
+    day: str  # YYYY-MM-DD, local time
+    score: int
+
+
+class Trend(BaseModel):
+    source_id: str
+    source_name: str
+    metric: str
+    label: str
+    unit: str = ""
+    current: Optional[float] = None
+    slope_per_day: Optional[float] = None
+    limit: Optional[float] = None
+    days_to_limit: Optional[float] = None
+    points: list[tuple[int, float]] = []  # daily (ts, value), oldest first
+
+
+class WeekComparison(BaseModel):
+    source_id: str
+    source_name: str
+    metric: str
+    label: str
+    unit: str = ""
+    this_week: Optional[float] = None
+    last_week: Optional[float] = None
+    change_percent: Optional[float] = None
+
+
+class DataHealthTrends(BaseModel):
+    trends: list[Trend] = []
+    comparisons: list[WeekComparison] = []
+
+
+class Digest(BaseModel):
+    id: str
+    created_at: str
+    period_start: int
+    period_end: int
+    score: Optional[int] = None
+    facts: list[str] = []
+    summary: str = ""
+    model: str = ""  # "" when the summary is the built-in template
+    llm_error: str = ""
+    sent: bool = False
+
+
+class DataHealthOverview(BaseModel):
+    generated_at: Optional[int] = None
+    sampling: bool = True
+    score: Optional[int] = None
+    status: HealthStatus = "unknown"
+    homeorch_uptime_24h: Optional[float] = None
+    counts: dict[str, int] = {}
+    sources: list[SourceHealth] = []
+    anomalies: list[Anomaly] = []
+    score_history: list[HealthDay] = []
+    latest_digest: Optional[Digest] = None
+    sensors_configured: int = 0
+    ha_error: str = ""
+
+
+class SeriesLine(BaseModel):
+    label: str
+    unit: str = ""
+    values: list[Optional[float]] = []
+
+
+class SourceSeries(BaseModel):
+    source_id: str
+    name: str
+    bucket_seconds: int
+    ts: list[int] = []
+    lines: list[SeriesLine] = []
+    gaps: list[DataGap] = []
+    anomalies: list[Anomaly] = []
+
+
+class HAEntityOption(BaseModel):
+    entity_id: str
+    name: str
+    state: str = ""
+    unit: str = ""
+    device_class: str = ""

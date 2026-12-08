@@ -25,6 +25,7 @@ from app.models import (
     ActivityDay, ActivityStats, AlertEvent, AlertSettings, HomeAssistantConfig, ContainerMetricPoint, ContainerMetricSeries,
     HostMetrics, InsightsSummary, MetricRange, Node, NodeInsight, NodeMetricPoint, NodeMetricSeries,
 )
+from app.services import datahealth
 from app.services import docker_ops
 from app.services import executor as ex
 from app.services import homeassistant as ha
@@ -296,6 +297,9 @@ async def conditions(results: List[Tuple[Node, NodeSample]], cfg: AlertSettings,
                     f"The container {c['name']} on {node.name} restarted {increase} times in the last "
                     f"{cfg.restart_window_minutes} minutes. Check its logs in HomeOrch's Logs tab.",
                 )
+    # Data Health's conditions (stale sensors, disk forecasts, anomalies, overdue backups), as
+    # found by its last evaluation.
+    found.update(datahealth.alert_conditions())
     return found
 
 
@@ -328,9 +332,21 @@ async def evaluate_alerts(results: List[Tuple[Node, NodeSample]], now: Optional[
 
 
 async def tick(now: Optional[float] = None) -> None:
+    ts = now or time.time()
     results = await collect(now)
-    await evaluate_alerts(results, now)
+    sensors = 0
+    try:
+        sensors = await datahealth.collect_sensors(int(ts))
+    except Exception:  # noqa: BLE001 - node metrics and alerts go on without the sensors
+        logger.exception("Sampling Home Assistant sensors failed")
+    await db.save_heartbeat(int(ts), len(results), sensors)
+    # Hourly node/container rollups first: Data Health's daily rollup reads them.
     await housekeeping(now)
+    try:
+        await datahealth.tick(ts, await get_alert_settings())
+    except Exception:  # noqa: BLE001
+        logger.exception("Data Health checks failed")
+    await evaluate_alerts(results, now)
 
 
 async def run_forever() -> None:
@@ -361,12 +377,16 @@ async def node_history(node_id: str, range_: MetricRange, now: Optional[float] =
 
 
 async def container_history(node_id: str, range_: MetricRange, now: Optional[float] = None,
-                            limit: int = 12) -> List[ContainerMetricSeries]:
-    """The busiest containers on a node (by average CPU, then memory) with their series."""
+                            limit: int = 12, only: Optional[str] = None) -> List[ContainerMetricSeries]:
+    """The busiest containers on a node (by average CPU, then memory) with their series.
+
+    With ``only``, just that container's series (no top-``limit`` cutoff)."""
     since, bucket, hourly = _since(range_, now)
     by_name: Dict[str, ContainerMetricSeries] = {}
     restarts: Dict[str, int] = {}
     for r in await db.container_series(node_id, since, bucket, hourly):
+        if only is not None and r["name"] != only:
+            continue
         series = by_name.setdefault(r["name"], ContainerMetricSeries(name=r["name"]))
         series.points.append(ContainerMetricPoint(**_rounded(
             {k: r[k] for k in ("ts", "cpu_percent", "mem_mb", "net_rx_bps", "net_tx_bps")})))
