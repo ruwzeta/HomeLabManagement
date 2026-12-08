@@ -118,11 +118,50 @@ export interface PlanValidation {
   }>;
 }
 
+export interface PlacementFactor {
+  text: string;
+  effect: 'good' | 'bad' | 'info';
+}
+
+export interface PlacementAlternative {
+  node_id: string;
+  node_name: string;
+  score: number;
+  summary: string;
+}
+
 export interface PlanRecommendation {
   service_id: string;
   recommended_node_id: string;
   reason: string;
   confidence: number;
+  action?: 'keep' | 'place';
+  current_node_id?: string | null;
+  factors?: PlacementFactor[];
+  alternatives?: PlacementAlternative[];
+  warnings?: string[];
+}
+
+export interface NodePlacementSummary {
+  node_id: string;
+  node_name: string;
+  reachable: boolean | null;
+  source: 'metrics' | 'live' | 'spec';
+  mem_used_mb: number | null;
+  mem_total_mb: number | null;
+  cpu_avg_percent: number | null;
+  cpu_peak_percent: number | null;
+  disk_free_gb: number | null;
+  uptime_percent: number | null;
+  containers: string[];
+  unplanned_services: string[];
+  ports_in_use: number[];
+}
+
+export interface AutoOptimizeResult {
+  recommendations: PlanRecommendation[];
+  nodes: NodePlacementSummary[];
+  notes: string[];
 }
 
 export interface SSHTestResult {

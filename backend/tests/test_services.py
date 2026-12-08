@@ -14,7 +14,16 @@ from app.services.docker_ops import (
     validate_container_ref,
 )
 from app.services.jobs import build_run_command
-from app.services.planner import auto_optimize_plan, validate_plan
+from app.services.planner import (
+    NodeObservation,
+    ObservedContainer,
+    PlacementContext,
+    auto_optimize_plan,
+    match_service,
+    optimize_placement,
+    parse_docker_ports,
+    validate_plan,
+)
 
 import pytest
 
@@ -176,6 +185,97 @@ def test_planner_places_by_hardware():
 def test_planner_skips_gpu_only_service_without_gpu():
     allocs = [ServiceAllocation(service_id="vllm", enabled=True)]
     assert auto_optimize_plan([CORE, WSL], get_builtin_catalog(), allocs) == []
+
+
+def _recs(nodes, wanted, ctx, placements=None):
+    allocs = [ServiceAllocation(service_id=s, node_id=(placements or {}).get(s), enabled=True) for s in wanted]
+    return {r.service_id: r for r in auto_optimize_plan(nodes, get_builtin_catalog(), allocs, ctx)}
+
+
+def test_planner_keeps_running_service_in_place():
+    # Hardware alone would put ollama on the GPU box, but it already runs on core.
+    ctx = PlacementContext(nodes={"core": NodeObservation(containers=[
+        ObservedContainer(name="ollama", image="ollama/ollama:latest", ports={(11434, "tcp")},
+                          compose_project="homelab", mem_mb=6100.0, cpu_percent=12.0)])})
+    recs = _recs([GPU, MEDIA, CORE], ["ollama", "open-webui"], ctx, {"ollama": "gpu"})
+    assert recs["ollama"].recommended_node_id == "core"
+    assert recs["ollama"].action == "keep"
+    assert recs["ollama"].current_node_id == "gpu"
+    assert "6100 MB" in recs["ollama"].reason
+    assert recs["ollama"].warnings == []
+    # open-webui depends on ollama, so it goes next to the running copy.
+    assert recs["open-webui"].recommended_node_id == "core"
+    assert any("already running" in f.text for f in recs["open-webui"].factors)
+
+
+def test_planner_flags_copies_outside_homeorch():
+    ctx = PlacementContext(nodes={
+        "core": NodeObservation(containers=[ObservedContainer(name="vw", image="vaultwarden/server:1.32")]),
+        "media": NodeObservation(containers=[ObservedContainer(name="vaultwarden", image="vaultwarden/server",
+                                                               compose_project="vaultwarden")]),
+    })
+    rec = _recs([MEDIA, CORE], ["vaultwarden"], ctx)["vaultwarden"]
+    assert rec.action == "keep"
+    assert len(rec.warnings) == 2  # outside HomeOrch, and a second copy
+    assert any("second copy" in w for w in rec.warnings)
+
+
+def test_planner_avoids_ports_held_by_other_containers():
+    ctx = PlacementContext(nodes={"media": NodeObservation(containers=[
+        ObservedContainer(name="emby", image="emby/embyserver", ports={(8096, "tcp")})])})
+    two_intel = [MEDIA, _node("media2", hostname="10.0.0.30", has_gpu=True, gpu_vendor="intel", gpu_count=1)]
+    rec = _recs(two_intel, ["jellyfin"], ctx)["jellyfin"]
+    assert rec.recommended_node_id == "media2"
+    alt = rec.alternatives[0]
+    assert alt.node_id == "media" and "port 8096 already used by 'emby'" in alt.summary
+
+
+def test_planner_uses_measured_memory_cpu_and_disk():
+    a = _node("a", hostname="10.0.0.40", ram_gb=32)
+    b = _node("b", hostname="10.0.0.41", ram_gb=32)
+    busy = NodeObservation(source="metrics", mem_used_mb=29000, mem_total_mb=32768, cpu_avg=85, cpu_peak=100,
+                           disk_used_gb=95, disk_total_gb=100)
+    idle = NodeObservation(source="metrics", mem_used_mb=4000, mem_total_mb=32768, cpu_avg=5, cpu_peak=20,
+                           disk_used_gb=100, disk_total_gb=500)
+    res = optimize_placement([a, b], get_builtin_catalog(),
+                             [ServiceAllocation(service_id="postgresql", enabled=True)],
+                             PlacementContext(nodes={"a": busy, "b": idle}))
+    rec = res.recommendations[0]
+    assert rec.recommended_node_id == "b"
+    lost = rec.alternatives[0]
+    assert lost.node_id == "a" and "RAM" in lost.summary
+    summary = {n.node_id: n for n in res.nodes}
+    assert summary["a"].disk_free_gb == 5 and summary["b"].source == "metrics"
+
+
+def test_planner_sizes_from_past_usage_and_skips_offline_nodes():
+    a = _node("a", hostname="10.0.0.40", ram_gb=16)
+    b = _node("b", hostname="10.0.0.41", ram_gb=16)
+    ctx = PlacementContext(nodes={"a": NodeObservation(reachable=False), "b": NodeObservation(reachable=True)},
+                           service_memory={"postgresql": 3000.0})
+    rec = _recs([a, b], ["postgresql"], ctx)["postgresql"]
+    assert rec.recommended_node_id == "b"
+    assert any("3000 MB" in f.text for f in rec.factors)
+    assert "unreachable" in rec.alternatives[0].summary
+
+
+def test_planner_ignores_plain_windows_nodes():
+    win = _node("win", hostname="10.0.0.50", os_type="windows", ram_gb=128)
+    recs = _recs([win, CORE], ["vaultwarden"], PlacementContext())
+    assert recs["vaultwarden"].recommended_node_id == "core"
+
+
+def test_parse_docker_ports_and_matching():
+    ports = parse_docker_ports("0.0.0.0:8096->8096/tcp, [::]:8096->8096/tcp, 7359/udp, 0.0.0.0:6000-6002->6000-6002/udp")
+    assert ports == {(8096, "tcp"), (6000, "udp"), (6001, "udp"), (6002, "udp")}
+    catalog = catalog_map(get_builtin_catalog())
+    assert match_service(ObservedContainer(name="x", image="docker.io/jellyfin/jellyfin:10.9"), catalog) == "jellyfin"
+    assert match_service(ObservedContainer(name="ollama"), catalog) == "ollama"
+    # A database inside another app's stack is that app's, not the catalog service.
+    assert match_service(ObservedContainer(name="immich-db", image="pgvector/pgvector:pg16",
+                                           compose_service="db"), catalog) is None
+    assert match_service(ObservedContainer(name="portainer", image="portainer/portainer-ce:2.21",
+                                           compose_service="portainer"), catalog) == "portainer-server"
 
 
 def test_validation_flags_gpu_and_dependencies():

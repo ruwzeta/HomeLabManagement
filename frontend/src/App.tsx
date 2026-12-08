@@ -24,7 +24,7 @@ import {
   ServiceTemplate,
   ServiceAllocation,
   PlanValidation,
-  PlanRecommendation,
+  AutoOptimizeResult,
   SSHTestResult
 } from './types';
 import { api, AuthRequiredError } from './api';
@@ -41,7 +41,7 @@ export function App() {
   const [catalog, setCatalog] = useState<ServiceTemplate[]>([]);
   const [allocations, setAllocations] = useState<ServiceAllocation[]>([]);
   const [validation, setValidation] = useState<PlanValidation | null>(null);
-  const [recommendations, setRecommendations] = useState<PlanRecommendation[] | null>(null);
+  const [optimization, setOptimization] = useState<AutoOptimizeResult | null>(null);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [deployTargetNodeId, setDeployTargetNodeId] = useState<string | undefined>();
   const [isLoading, setIsLoading] = useState(true);
@@ -138,8 +138,7 @@ export function App() {
   const handleAutoOptimize = async () => {
     setIsOptimizing(true);
     try {
-      const recs = await api.autoOptimize();
-      setRecommendations(recs);
+      setOptimization(await api.autoOptimize());
     } catch (err) {
       console.error('Auto-optimization failed:', err);
     } finally {
@@ -148,10 +147,10 @@ export function App() {
   };
 
   const handleApplyRecommendations = async () => {
-    if (!recommendations) return;
+    if (!optimization) return;
     try {
-      await api.applyRecommendations(recommendations);
-      setRecommendations(null);
+      await api.applyRecommendations(optimization.recommendations);
+      setOptimization(null);
       await loadAllData();
     } catch (err) {
       console.error('Failed to apply recommendations:', err);
@@ -270,8 +269,9 @@ export function App() {
               validation={validation}
               onUpdateAllocation={handleUpdateAllocation}
               onAutoOptimize={handleAutoOptimize}
-              recommendations={recommendations}
+              optimization={optimization}
               onApplyRecommendations={handleApplyRecommendations}
+              onDismissRecommendations={() => setOptimization(null)}
               isOptimizing={isOptimizing}
             />
           )}
