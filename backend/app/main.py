@@ -14,11 +14,12 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    agents, backups, datahealth, deploy, devservers, docs, files, fleet, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    agents, backups, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
 )
 from app.services.agents import AgentError
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
+from app.services.gaming import GamingError
 from app.services.homeassistant import HomeAssistantError
 from app.services.host_agent import HostAgentError
 from app.services.llm import LLMError
@@ -141,6 +142,11 @@ async def ml_error_handler(_: Request, exc: MLError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
+@app.exception_handler(GamingError)
+async def gaming_error_handler(_: Request, exc: GamingError):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
 @app.exception_handler(LLMError)
 async def llm_error_handler(_: Request, exc: LLMError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
@@ -148,6 +154,7 @@ async def llm_error_handler(_: Request, exc: LLMError):
 
 app.include_router(nodes.router)
 app.include_router(fleet.router)
+app.include_router(gpu.router)
 app.include_router(services.router)
 app.include_router(planner.router)
 app.include_router(deploy.router)

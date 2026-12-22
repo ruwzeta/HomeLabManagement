@@ -8,7 +8,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from app.context import require_node
 from app.database import delete_job, get_all_nodes, get_job, list_jobs, now_iso, save_job
 from app.models import Job, JobCreate
-from app.services import jobs as job_service
+from app.services import gaming, jobs as job_service
 from app.services.docker_ops import DockerError
 from app.services.streaming import iterate_blocking
 
@@ -49,6 +49,8 @@ async def create_job(payload: JobCreate):
     node = await require_node(payload.node_id)
     if payload.gpus and not node.has_gpu:
         raise HTTPException(status_code=400, detail=f"Node '{node.name}' has no GPU configured.")
+    if payload.gpus:
+        await gaming.require_gpu_free_for_jobs(node)
     job_id = uuid.uuid4().hex[:10]
     job = Job(
         id=job_id,
@@ -65,6 +67,8 @@ async def create_job(payload: JobCreate):
         job.status = "failed"
         job.error = str(e)
     await save_job(job)
+    if job.status == "running" and await gaming.stop_if_gaming(node, job):
+        return await _require_job(job.id)
     return job
 
 

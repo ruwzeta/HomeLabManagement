@@ -50,6 +50,22 @@ in the background. It listens only on `127.0.0.1:8765` and needs the same API to
 Toggle **All listening ports** to also see other apps, Docker Desktop and system services. HomeOrch won't let you
 stop Docker, WSL, system processes or your terminal.
 
+## GPU tab and Gaming mode
+
+HomeOrch's container can't see this PC's graphics card, so the host agent runs Windows' own `nvidia-smi` for it. After
+updating from a version without the **GPU** tab, run `.\start-homeorch.ps1 -Rebuild` once: it restarts the agent too.
+The card then shows up in the GPU tab, and in Analytics and the Smart Planner, without setting anything.
+
+Press **Gaming mode** before you play. HomeOrch then:
+
+1. stops GPU jobs (ML Studio runs, AI Lab jobs). You're asked first if any are running, because training can't
+   continue from where it stopped yet;
+2. stops every Docker container that was given the GPU, Ollama and vLLM included, so nothing loads a model mid-game;
+3. unloads models from Ollama or llama.cpp servers that run outside Docker, if you registered them in AI Lab;
+4. shows how much GPU memory is free, or what is still using it.
+
+New GPU jobs are refused until you press **End gaming**, which also starts the stopped containers again.
+
 ## Files tab (this PC's drives)
 
 "This host" is the inside of the HomeOrch container, not your C: drive. To browse and copy files on this PC (and other Windows PCs) from the **Files** tab, turn on Windows' OpenSSH Server once, in an **admin** PowerShell:

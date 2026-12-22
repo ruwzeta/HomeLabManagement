@@ -305,11 +305,78 @@ class HostMetrics(BaseModel):
     uptime_seconds: Optional[float] = None
     containers_running: Optional[int] = None
     gpus: list[GpuMetrics] = []
+    gpu_error: Optional[str] = None  # why an NVIDIA node has no GPU readings
     # Raw counters since boot; Insights turns two samples into CPU % and network rates.
     cpu_ticks_total: Optional[int] = None
     cpu_ticks_idle: Optional[int] = None
     net_rx_bytes: Optional[int] = None
     net_tx_bytes: Optional[int] = None
+
+
+class GpuContainer(BaseModel):
+    """A running container that was given an NVIDIA GPU."""
+    name: str
+    image: str = ""
+    job_id: Optional[str] = None
+    service: Optional[str] = None  # compose service name
+
+
+class GamingJob(BaseModel):
+    id: str
+    name: str
+    training: bool = False
+    epoch: Optional[int] = None
+    epochs: Optional[int] = None
+
+
+GamingPhase = Literal["off", "freeing", "ready", "attention"]
+
+
+class GamingState(BaseModel):
+    """Gaming mode on one node: GPU work is stopped and new GPU jobs are refused until it ends."""
+    node_id: str
+    phase: GamingPhase = "off"
+    started_at: Optional[str] = None
+    stopped_jobs: list[GamingJob] = []
+    # Restarted when Gaming mode ends.
+    stopped_containers: list[str] = []
+    unloaded_models: list[str] = []
+    # The GPU's memory once everything was stopped, when it could be read.
+    free_mb: Optional[float] = None
+    total_mb: Optional[float] = None
+    # What still holds the GPU, or what didn't come back when Gaming mode ended.
+    problems: list[str] = []
+
+    @property
+    def active(self) -> bool:
+        return self.phase != "off"
+
+
+class LoadedModel(BaseModel):
+    service_id: str
+    service_name: str
+    name: str
+    vram_mb: Optional[float] = None
+    can_unload: bool = True
+
+
+class GpuNode(BaseModel):
+    node_id: str
+    node_name: str
+    reachable: bool
+    error: Optional[str] = None
+    gpus: list[GpuMetrics] = []
+    gpu_error: Optional[str] = None
+    jobs: list[GamingJob] = []
+    containers: list[GpuContainer] = []  # GPU containers that aren't jobs
+    models: list[LoadedModel] = []
+    gaming: GamingState
+
+
+class GamingNode(BaseModel):
+    node_id: str
+    node_name: str
+    gaming: GamingState
 
 
 class DeploymentLog(BaseModel):

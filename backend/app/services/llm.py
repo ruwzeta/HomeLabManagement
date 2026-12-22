@@ -1,8 +1,8 @@
 """
 Management of local LLM servers deployed through HomeOrch.
 
-Ollama endpoints support listing, pulling and deleting models; llama.cpp router-mode
-servers additionally load and unload models; OpenAI-compatible servers (vLLM etc.)
+Ollama endpoints support listing, pulling, unloading and deleting models; llama.cpp router-mode
+servers also load and unload models; OpenAI-compatible servers (vLLM etc.)
 support listing the served models.
 """
 import json
@@ -118,6 +118,17 @@ async def running_models(endpoint: LLMEndpoint) -> List[dict]:
 
 
 async def set_model_loaded(endpoint: LLMEndpoint, name: str, loaded: bool) -> None:
+    if endpoint.api_kind == "ollama":
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+                # An empty request only (un)loads the model: keep_alive 0 drops it straight away.
+                res = await client.post(f"{endpoint.base_url}/api/generate",
+                                        json={"model": name, **({} if loaded else {"keep_alive": 0})})
+        except httpx.HTTPError as e:
+            raise LLMError(f"Could not reach {endpoint.service_name} at {endpoint.base_url}: {e}") from e
+        if res.status_code >= 400:
+            raise LLMError(f"{endpoint.service_name}: {res.status_code} {_error_text(res)}")
+        return
     await _llamacpp_call(endpoint, "POST", "/models/load" if loaded else "/models/unload", json={"model": name})
 
 
