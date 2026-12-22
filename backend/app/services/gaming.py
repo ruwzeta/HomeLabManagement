@@ -3,7 +3,8 @@ Gaming mode: frees a node's NVIDIA GPU before playing, and gives it back afterwa
 
 Starting it stops the node's GPU jobs and GPU containers and unloads models from LLM
 servers HomeOrch doesn't run itself. While it is on, new GPU jobs on the node are refused.
-Ending it starts the containers it stopped. Stopped jobs are not restarted.
+Ending it starts the containers it stopped. Stopped jobs are not restarted; ML Studio training
+can be resumed.
 """
 import asyncio
 import logging
@@ -83,17 +84,11 @@ async def nvidia_nodes() -> List[Node]:
 async def _describe_job(node: Node, job_id: str) -> GamingJob:
     run = await db.get_ml("ml_runs", job_id)
     if run:
-        epoch, epochs = run.epoch, run.epochs
         if run.kind == "train":
             # The saved run is only as recent as the last look at ML Studio. This one is not saved:
             # it could overwrite a run that is being stopped meanwhile.
-            try:
-                progress, _ = await asyncio.to_thread(ml_service.read_reports, node, run)
-            except ex.ExecutorError:
-                progress = None  # show the last known progress
-            if progress:
-                epoch, epochs = progress.get("epoch"), progress.get("epochs")
-        return GamingJob(id=job_id, name=run.name, training=run.kind == "train", epoch=epoch, epochs=epochs)
+            await asyncio.to_thread(ml_service.update_progress, node, run)
+        return GamingJob(id=job_id, name=run.name, training=run.kind == "train", epoch=run.epoch, epochs=run.epochs)
     job = await db.get_job(job_id)
     return GamingJob(id=job_id, name=job.name if job else f"job {job_id}")
 
@@ -154,7 +149,7 @@ async def gaming_nodes() -> List[GamingNode]:
 # Start and end
 # ---------------------------------------------------------------------------
 
-async def _mark_stopped(job_id: str) -> None:
+async def _mark_stopped(node: Node, job_id: str) -> None:
     now = db.now_iso()
     job = await db.get_job(job_id)
     if job:
@@ -162,6 +157,7 @@ async def _mark_stopped(job_id: str) -> None:
         await db.save_job(job)
     run = await db.get_ml("ml_runs", job_id)
     if run:
+        await asyncio.to_thread(ml_service.update_progress, node, run)
         run.status, run.finished_at, run.summary, run.result_loaded = "cancelled", now, STOPPED_BY, True
         await db.save_ml("ml_runs", run)
 
@@ -171,7 +167,7 @@ async def stop_if_gaming(node: Node, job: Job) -> bool:
     if not job.gpus or not (await get_state(node.id)).active:
         return False
     await asyncio.to_thread(job_service.cancel_job, node, job, STOP_GRACE)
-    await _mark_stopped(job.id)
+    await _mark_stopped(node, job.id)
     return True
 
 
@@ -210,7 +206,7 @@ async def _free(node: Node, state: GamingState, endpoints: List[LLMEndpoint]) ->
     async def stop(container: GpuContainer) -> None:
         await asyncio.to_thread(_stop_container, node, container.name)
         if container.job_id:
-            await _mark_stopped(container.job_id)
+            await _mark_stopped(node, container.job_id)
 
     await asyncio.gather(*(_guarded(f"{c.name} is still running", stop(c), problems) for c in containers))
 
@@ -285,6 +281,18 @@ async def end(node: Node) -> GamingState:
 
     await _run_shielded(work())
     return await get_state(node.id)
+
+
+async def job_resumed(node_id: str, job_id: str) -> None:
+    """Drops a job from the list of stopped jobs once it runs again."""
+    async with _locks.setdefault(node_id, asyncio.Lock()):
+        state = await get_state(node_id)
+        if state.active:
+            return  # started meanwhile, so the job was stopped again
+        left = [j for j in state.stopped_jobs if j.id != job_id]
+        if len(left) != len(state.stopped_jobs):
+            state.stopped_jobs = left
+            await _save(state)
 
 
 async def dismiss(node_id: str) -> Optional[GamingState]:

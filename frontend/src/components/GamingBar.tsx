@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
-import { AlertTriangle, Gamepad2, Loader2, X } from 'lucide-react';
+import { AlertTriangle, Gamepad2, Loader2, Play, X } from 'lucide-react';
 import type { GamingNode } from '../types';
-import { jobProgress, type Gaming } from './useGaming';
+import { canResume, jobProgress, type Gaming } from './useGaming';
 
 const btn =
   'flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-50 disabled:cursor-not-allowed';
@@ -81,7 +81,8 @@ const Banner: React.FC<{ node: GamingNode; gaming: Gaming }> = ({ node, gaming }
     title = `Something is still using the GPU on ${node.node_name}`;
   } else {
     title = attention ? 'Gaming mode ended, but not everything came back' : 'Gaming mode ended';
-    if (jobs.length) detail = `These jobs were stopped and need starting again: ${jobs.map((j) => j.name).join(', ')}.`;
+    const lost = jobs.filter((j) => !canResume(j));
+    if (lost.length) detail = `Stopped, and to be started again by hand: ${lost.map((j) => j.name).join(', ')}.`;
   }
 
   return (
@@ -98,6 +99,21 @@ const Banner: React.FC<{ node: GamingNode; gaming: Gaming }> = ({ node, gaming }
           <div className="text-sm font-semibold text-white">{title}</div>
           {detail && <div className="text-xs text-gray-300 mt-0.5">{detail}</div>}
           {attention && <Problems items={problems} />}
+          {phase === 'off' && (
+            <ul className="mt-1.5 space-y-1.5">
+              {jobs.filter(canResume).map((j) => (
+                <li key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-300">
+                  <span className="break-words min-w-0">
+                    {j.name}, stopped after {jobProgress(j)}
+                  </span>
+                  <button onClick={() => gaming.resume(node.node_id, j.id)} disabled={gaming.busy === node.node_id} className={btnGame}>
+                    <Play className="w-3.5 h-3.5" />
+                    Resume training
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
       {phase !== 'freeing' && (
@@ -129,7 +145,8 @@ const ConfirmDialog: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
     return () => window.removeEventListener('keydown', onKey);
   });
   if (!confirming) return null;
-  const training = confirming.jobs.some((j) => j.training);
+  const resumable = confirming.jobs.filter(canResume).length;
+  const all = resumable === confirming.jobs.length;
   return (
     <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={cancelStart}>
       <div
@@ -151,9 +168,8 @@ const ConfirmDialog: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
           ))}
         </ul>
         <p className="text-xs text-gray-400">
-          {training
-            ? "Training can't continue from where it stopped yet, so you would have to start it again."
-            : 'Stopped jobs start from the beginning when you run them again.'}
+          {resumable > 0 && 'You can resume training afterwards. It continues after its last finished epoch. '}
+          {!all && (resumable > 0 ? 'Other jobs start from the beginning.' : 'Stopped jobs start from the beginning when you run them again.')}
         </p>
         <div className="flex justify-end gap-2">
           <button onClick={cancelStart} className={btnNeutral} autoFocus>

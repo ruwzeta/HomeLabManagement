@@ -11,6 +11,9 @@ next to the config, which HomeOrch reads back over SSH:
 - ``progress.json``: the current epoch and the metrics history, rewritten every epoch.
 - ``result.json``: written once at the end with the status, final metrics and a summary.
 
+Training also keeps ``resume.pt``, everything needed to go on from the last finished epoch.
+A run started again with ``"resume": true`` in its config picks up from there.
+
 Only the standard library is imported at the top so that a broken environment
 still produces a result.json explaining what went wrong.
 """
@@ -56,12 +59,21 @@ def clean_metrics(values, prefix=""):
 
 
 class Reporter:
-    def __init__(self, out_dir):
+    def __init__(self, out_dir, resume=False):
         self.out = Path(out_dir)
         self.history = []
         self.started = time.time()
+        if resume:
+            try:
+                earlier = json.loads((self.out / "progress.json").read_text())
+                self.history = earlier.get("history", [])
+                self.started -= earlier.get("elapsed_s", 0)
+            except (OSError, ValueError):
+                log("no earlier progress to continue; the metrics history starts here")
 
     def progress(self, epoch, epochs, metrics):
+        # An epoch that was reported but not saved before a stop is trained, and reported, again.
+        self.history = [h for h in self.history if h["epoch"] < epoch]
         self.history.append({"epoch": epoch, **metrics})
         write_json(self.out / "progress.json", {
             "epoch": epoch, "epochs": epochs, "metrics": metrics,
@@ -162,12 +174,28 @@ def per_class_metrics(metrics, names):
     return rows
 
 
+def resume_file(out):
+    # Ultralytics overwrites its own last.pt in place, so a kill mid-write can break it: resume.pt comes first.
+    for path in (out / "resume.pt", out / "train" / "weights" / "last.pt"):
+        if path.exists():
+            return path
+    raise RuntimeError("There is no saved epoch to resume from. Start the training again.")
+
+
+def keep_for_resume(out, write):
+    """Replaces resume.pt in one step, so a stop at any moment leaves a complete file."""
+    tmp = out / "resume.tmp"
+    write(tmp)
+    os.replace(tmp, out / "resume.pt")
+
+
 def run_ultralytics(cfg, out, reporter):
     from ultralytics import YOLO
 
     os.chdir(cfg["models_dir"])  # base weights download and cache here
     kind = cfg["kind"]
-    model = YOLO(cfg["model"], task=cfg["task"])
+    resume = kind == "train" and cfg.get("resume")
+    model = YOLO(str(resume_file(out)) if resume else cfg["model"], task=cfg["task"])
     params = cfg["params"]
     device = ultralytics_device(cfg)
     imgsz = cfg.get("imgsz") or params["imgsz"]
@@ -189,10 +217,13 @@ def run_ultralytics(cfg, out, reporter):
             reporter.progress(trainer.epoch + 1, trainer.epochs, metrics)
 
         model.add_callback("on_fit_epoch_end", on_epoch_end)
+        model.add_callback("on_model_save", lambda trainer: keep_for_resume(out, lambda tmp: shutil.copyfile(trainer.last, tmp)))
         train_args = {k: v for k, v in params.items() if k not in ("val_fraction", "test_fraction", "extra")}
         train_args.update(params.get("extra", {}))
         train_args.update(imgsz=imgsz, data=data, device=device, project=str(out), name="train", exist_ok=True,
                           plots=True, verbose=True)
+        if resume:
+            train_args = {"resume": True, "device": device}  # the checkpoint holds the rest
         model.train(**train_args)
         trainer = model.trainer
         weights = Path(trainer.save_dir) / "weights"
@@ -649,10 +680,11 @@ def run_pytorch(cfg, out, reporter):
     device = torch_device(cfg)
     log(f"device: {device}")
     checkpoint = None
-    if kind != "train" or cfg.get("model_is_checkpoint"):
+    resume = kind == "train" and cfg.get("resume")
+    if resume or kind != "train" or cfg.get("model_is_checkpoint"):
         # weights_only: a checkpoint is plain tensors, lists and numbers, and a full unpickle
         # would run any code hidden in a weights file picked from the node.
-        checkpoint = torch.load(cfg["model"], map_location="cpu", weights_only=True)
+        checkpoint = torch.load(resume_file(out) if resume else cfg["model"], map_location="cpu", weights_only=True)
     layers = checkpoint["layers"] if checkpoint else cfg["layers"]
     input_shape = checkpoint["input_shape"] if checkpoint else cfg["input_shape"]
     net = build_network(layers, input_shape)
@@ -733,15 +765,25 @@ def run_pytorch(cfg, out, reporter):
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs) if params["cos_lr"] else None
     loss_fn = nn.CrossEntropyLoss() if task == "classify" else nn.MSELoss()
     (out / "weights").mkdir(exist_ok=True)
-    best_score, best_epoch, stale = None, 0, 0
+    best_score, best_epoch, stale, epoch = None, 0, 0, 0
     val_split = "val" if "val" in sets else None
 
-    def save(name, epoch):
-        torch.save({"state_dict": net.state_dict(), "layers": layers, "input_shape": input_shape, "task": task,
-                    "classes": classes, "norm": norm, "feature_columns": features, "epoch": epoch},
-                   out / "weights" / name)
+    def snapshot():
+        return {"state_dict": net.state_dict(), "layers": layers, "input_shape": input_shape, "task": task,
+                "classes": classes, "norm": norm, "feature_columns": features, "epoch": epoch}
 
-    for epoch in range(1, epochs + 1):
+    if resume:
+        saved = checkpoint["training"]
+        optimizer.load_state_dict(saved["optimizer"])
+        if scheduler:
+            scheduler.load_state_dict(saved["scheduler"])
+        torch.set_rng_state(saved["rng"])
+        if device.type == "cuda" and saved.get("cuda_rng") is not None:  # dropout draws from the GPU's own generator
+            torch.cuda.set_rng_state(saved["cuda_rng"], device)
+        best_score, best_epoch, stale, epoch = saved["best_score"], saved["best_epoch"], saved["stale"], checkpoint["epoch"]
+        log(f"resuming after epoch {epoch} of {epochs}")
+
+    for epoch in range(epoch + 1, epochs + 1):
         net.train()
         total, loss_sum = 0, 0.0
         for xb, yb in loader("train", shuffle=True):
@@ -761,15 +803,20 @@ def run_pytorch(cfg, out, reporter):
         reporter.progress(epoch, epochs, clean_metrics(metrics))
         log(" ".join(f"{k}={v:.4g}" for k, v in metrics.items()) + f"  [{epoch}/{epochs}]")
         score = -metrics.get("val/loss", metrics["train/loss"])
-        save("last.pt", epoch)
+        torch.save(snapshot(), out / "weights" / "last.pt")
         if best_score is None or score > best_score:
             best_score, best_epoch, stale = score, epoch, 0
-            save("best.pt", epoch)
+            torch.save(snapshot(), out / "weights" / "best.pt")
         else:
             stale += 1
-            if params["patience"] and stale >= params["patience"]:
-                log(f"early stop: no improvement for {stale} epochs")
-                break
+        training = {"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict() if scheduler else None,
+                    "rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+                    "best_score": best_score, "best_epoch": best_epoch, "stale": stale}
+        keep_for_resume(out, lambda tmp: torch.save({**snapshot(), "training": training}, tmp))
+        if stale and params["patience"] and stale >= params["patience"]:
+            log(f"early stop: no improvement for {stale} epochs")
+            break
     final = dict(reporter.history[-1]) if reporter.history else {}
     final.pop("epoch", None)
     final["best_epoch"] = best_epoch
@@ -873,7 +920,7 @@ def main(config_path):
     out = Path(cfg["output_dir"])
     out.mkdir(parents=True, exist_ok=True)
     Path(cfg["models_dir"]).mkdir(parents=True, exist_ok=True)
-    reporter = Reporter(out)
+    reporter = Reporter(out, resume=cfg.get("resume", False))
     log(f"{cfg['kind']} run {cfg['run_id']}: {cfg['framework']} {cfg['task']}, model {cfg['model']}, device {cfg['device']}")
     try:
         if cfg["framework"] == "ultralytics":
@@ -888,6 +935,7 @@ def main(config_path):
         reporter.finish("failed", error=f"{type(e).__name__}: {e}"[-2000:], summary="Failed")
         return 1
     reporter.finish("succeeded", metrics, summary, per_class)
+    (out / "resume.pt").unlink(missing_ok=True)
     log(summary)
     return 0
 

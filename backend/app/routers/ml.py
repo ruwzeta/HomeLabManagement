@@ -12,7 +12,7 @@ from app.database import (
     delete_job, delete_ml, get_all_nodes, get_job, get_ml, list_ml, now_iso, save_job, save_ml,
 )
 from app.models import (
-    MLArtifact, MLDataset, MLDatasetCreate, MLPlan, MLPlanCheck, MLPlanCreate, MLRun, MLRunCreate,
+    Job, MLArtifact, MLDataset, MLDatasetCreate, MLPlan, MLPlanCheck, MLPlanCreate, MLRun, MLRunCreate, Node,
 )
 from app.services import executor as ex
 from app.services import gaming
@@ -25,6 +25,7 @@ from app.services.streaming import iterate_blocking
 router = APIRouter(prefix="/api/ml", tags=["ML Studio"])
 
 FINAL = ("succeeded", "failed", "cancelled")
+_resume_locks: dict[str, asyncio.Lock] = {}
 # Artifact types shown in the browser; anything else (HTML, SVG...) is only offered as a download.
 INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/json", "text/plain"}
 
@@ -194,10 +195,14 @@ async def create_run(payload: MLRunCreate):
     if job.gpus:
         await gaming.require_gpu_free_for_jobs(node)
     run.epochs = cfg["params"]["epochs"] if run.kind == "train" else None
+    return await _launch(node, job, run, cfg)
+
+
+async def _launch(node: Node, job: Job, run: MLRun, cfg: dict) -> MLRun:
     await save_job(job)
     await save_ml("ml_runs", run)
     try:
-        await asyncio.to_thread(ml_service.launch, node, job, cfg)
+        await asyncio.to_thread(ml_service.launch, node, job, run, cfg)
         job.status = run.status = "running"
         job.started_at = now_iso()
     except Exception as e:
@@ -207,7 +212,38 @@ async def create_run(payload: MLRunCreate):
     await save_job(job)
     await save_ml("ml_runs", run)
     if job.status == "running" and await gaming.stop_if_gaming(node, job):
-        return await _require("ml_runs", run_id, "Run")
+        return await _require("ml_runs", run.id, "Run")
+    return run
+
+
+@router.post("/runs/{run_id}/resume", response_model=MLRun)
+async def resume_run(run_id: str):
+    """Continues a stopped training run from its last finished epoch, with the settings it started with."""
+    # A second request (the Gaming mode banner and ML Studio both have the button) waits, then finds it running.
+    async with _resume_locks.setdefault(run_id, asyncio.Lock()):
+        return await _resume(run_id)
+
+
+async def _resume(run_id: str) -> MLRun:
+    run: MLRun = await _require("ml_runs", run_id, "Run")
+    if run.kind != "train" or run.status not in ("cancelled", "failed"):
+        raise HTTPException(status_code=409, detail="Only a training run that was stopped or failed can be resumed.")
+    job = await get_job(run.job_id)
+    if not job:
+        raise HTTPException(status_code=409, detail="This run's job record was removed, so it can't be resumed. Start a new training run instead.")
+    node = await require_node(run.node_id)
+    if job.gpus:
+        await gaming.require_gpu_free_for_jobs(node)
+    try:
+        cfg = await asyncio.to_thread(ml_service.prepare_resume, node, run, job)
+    except ml_service.MLError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    job.status = run.status = "pending"
+    job.error = run.error = job.exit_code = job.started_at = job.finished_at = run.finished_at = None
+    run.summary, run.result_loaded = "", False
+    run = await _launch(node, job, run, cfg)
+    if run.status == "running":
+        await gaming.job_resumed(node.id, run.job_id)
     return run
 
 
@@ -244,6 +280,7 @@ async def cancel_run(run_id: str):
             job.status = "cancelled"
             job.finished_at = now_iso()
             await save_job(job)
+        await asyncio.to_thread(ml_service.update_progress, node, run)
         run.status = "cancelled"
         run.finished_at = now_iso()
         run.result_loaded = True
