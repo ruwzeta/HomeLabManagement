@@ -425,6 +425,44 @@ def test_resumed_network_ends_up_like_one_that_never_stopped(tmp_path, monkeypat
     assert all(torch.equal(ours[k], theirs[k]) for k in theirs)
 
 
+def test_yolo_epoch_is_reported_before_it_can_be_resumed_from(tmp_path, monkeypatch):
+    out = tmp_path / "run"
+    last = tmp_path / "last.pt"
+
+    class Trainer:
+        epoch, epochs, tloss, metrics = 0, 5, None, {}
+        optimizer = type("Optimizer", (), {"param_groups": []})
+
+        def label_loss_items(self, loss, prefix):
+            return {f"{prefix}/box_loss": 1.0}
+
+    class YOLO:
+        def __init__(self, *args, **kwargs):
+            self.hooks = {}
+
+        def add_callback(self, name, hook):
+            self.hooks[name] = hook
+
+        def train(self, **kwargs):
+            trainer = Trainer()
+            trainer.last = last
+            for trainer.epoch in range(2):
+                last.write_text(f"epoch {trainer.epoch + 1}")
+                self.hooks["on_model_save"](trainer)
+                if trainer.epoch == 1:
+                    raise KeyboardInterrupt  # stopped between saving and reporting the second epoch
+                self.hooks["on_fit_epoch_end"](trainer)
+
+    monkeypatch.setitem(sys.modules, "ultralytics", type("ultralytics", (), {"YOLO": YOLO}))
+    monkeypatch.chdir(tmp_path)
+    cfg = {"run_id": "y", "kind": "train", "framework": "ultralytics", "task": "classify", "output_dir": str(out),
+           "models_dir": str(tmp_path / "models"), "device": "cpu", "model": "m.pt", "params": {"imgsz": 64}}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    assert runner.main(str(tmp_path / "config.json")) == 143
+    assert (out / "resume.pt").read_text() == "epoch 1"
+    assert json.loads((out / "progress.json").read_text())["epoch"] == 1
+
+
 def test_resume_without_a_saved_epoch_explains_itself(tmp_path):
     pytest.importorskip("torch")
     config, out = tabular_config(tmp_path, epochs=3)
