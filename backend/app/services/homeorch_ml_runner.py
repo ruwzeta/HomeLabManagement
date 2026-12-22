@@ -778,6 +778,8 @@ def run_pytorch(cfg, out, reporter):
         if scheduler:
             scheduler.load_state_dict(saved["scheduler"])
         torch.set_rng_state(saved["rng"])
+        if device.type == "cuda" and saved.get("cuda_rng") is not None:  # dropout draws from the GPU's own generator
+            torch.cuda.set_rng_state(saved["cuda_rng"], device)
         best_score, best_epoch, stale, epoch = saved["best_score"], saved["best_epoch"], saved["stale"], checkpoint["epoch"]
         log(f"resuming after epoch {epoch} of {epochs}")
 
@@ -808,7 +810,9 @@ def run_pytorch(cfg, out, reporter):
         else:
             stale += 1
         training = {"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict() if scheduler else None,
-                    "rng": torch.get_rng_state(), "best_score": best_score, "best_epoch": best_epoch, "stale": stale}
+                    "rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+                    "best_score": best_score, "best_epoch": best_epoch, "stale": stale}
         keep_for_resume(out, lambda tmp: torch.save({**snapshot(), "training": training}, tmp))
         if stale and params["patience"] and stale >= params["patience"]:
             log(f"early stop: no improvement for {stale} epochs")

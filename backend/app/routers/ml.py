@@ -25,6 +25,7 @@ from app.services.streaming import iterate_blocking
 router = APIRouter(prefix="/api/ml", tags=["ML Studio"])
 
 FINAL = ("succeeded", "failed", "cancelled")
+_resume_locks: dict[str, asyncio.Lock] = {}
 # Artifact types shown in the browser; anything else (HTML, SVG...) is only offered as a download.
 INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "application/json", "text/plain"}
 
@@ -218,6 +219,12 @@ async def _launch(node: Node, job: Job, run: MLRun, cfg: dict) -> MLRun:
 @router.post("/runs/{run_id}/resume", response_model=MLRun)
 async def resume_run(run_id: str):
     """Continues a stopped training run from its last finished epoch, with the settings it started with."""
+    # A second request (the Gaming mode banner and ML Studio both have the button) waits, then finds it running.
+    async with _resume_locks.setdefault(run_id, asyncio.Lock()):
+        return await _resume(run_id)
+
+
+async def _resume(run_id: str) -> MLRun:
     run: MLRun = await _require("ml_runs", run_id, "Run")
     if run.kind != "train" or run.status not in ("cancelled", "failed"):
         raise HTTPException(status_code=409, detail="Only a training run that was stopped or failed can be resumed.")

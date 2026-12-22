@@ -1,6 +1,8 @@
 import base64
 import json
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -306,6 +308,26 @@ def test_stopped_training_is_resumed_in_place(demo_client, fake_executor):
     assert cleared < next(i for i, c in enumerate(fake.commands) if c.startswith("docker run -d"))
     reports["progress"] = json.dumps({"epoch": 8, "epochs": 50, "history": [{"epoch": 7}, {"epoch": 8}]})
     assert demo_client.get(url).json()["epoch"] == 8
+
+
+def test_resuming_twice_at_once_starts_one_container(demo_client, fake_executor):
+    saved = {}
+
+    def slow_config(_):
+        time.sleep(0.3)
+        return CommandResult(0, saved["config"], "")
+
+    fake = fake_executor([(r"^cat .*config\.json", slow_config)])
+    ds = demo_client.post("/api/ml/datasets", json={"name": "b", "node_id": "node-popos", "path": "/mnt/b"}).json()
+    plan = demo_client.post("/api/ml/plans", json={"name": "p", "dataset_id": ds["id"]}).json()
+    run = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "train"}).json()
+    demo_client.post(f"/api/ml/runs/{run['id']}/cancel")
+    saved["config"] = fake.files[f"{run['output_dir']}/config.json"]
+    fake.commands.clear()
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: demo_client.post(f"/api/ml/runs/{run['id']}/resume"), range(2)))
+    assert codes == [200, 409]
+    assert sum(c.startswith("docker run -d") for c in fake.commands) == 1
 
 
 def test_run_errors_are_reported(demo_client):
