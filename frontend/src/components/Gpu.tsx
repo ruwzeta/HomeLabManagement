@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, BrainCircuit, Container, Gauge, Loader2, Network, RefreshCw } from 'lucide-react';
 import { api } from '../api';
-import type { GpuMetrics, GpuNode, LoadedModel } from '../types';
+import type { GpuMetrics, GpuNode, LoadedModel, QueueView } from '../types';
 import { GamingButton } from './GamingBar';
+import { GpuQueue } from './GpuQueue';
 import { jobProgress, type Gaming } from './useGaming';
 
 const REFRESH_MS = 5000;
@@ -75,6 +76,7 @@ const Row: React.FC<{ icon: React.ReactNode; name: string; kind: string; right?:
 
 export const Gpu: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
   const [nodes, setNodes] = useState<GpuNode[] | null>(null);
+  const [queue, setQueue] = useState<QueueView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [unloading, setUnloading] = useState<string | null>(null);
@@ -85,7 +87,9 @@ export const Gpu: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
     inFlight.current = true;
     setLoading(true);
     try {
-      setNodes(await api.getGpus(retry));
+      const [gpus, view] = await Promise.all([api.getGpus(retry), api.getGpuQueue()]);
+      setNodes(gpus);
+      setQueue(view);
       setError(null);
     } catch (err: any) {
       setError(err.message || 'Failed to read the GPUs');
@@ -110,6 +114,21 @@ export const Gpu: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
       setError(err.message);
     } finally {
       setUnloading(null);
+    }
+  };
+
+  /** Whether the queue may stop a service to make room for a job. */
+  const setLowPriority = async (nodeId: string, name: string, low: boolean) => {
+    if (!queue) return;
+    const names = (queue.settings.low_priority[nodeId] ?? []).filter((n) => n !== name);
+    const low_priority = { ...queue.settings.low_priority, [nodeId]: low ? [...names, name] : names };
+    const settings = { ...queue.settings, low_priority };
+    setQueue({ ...queue, settings });
+    try {
+      await api.setGpuQueueSettings(settings);
+    } catch (err: any) {
+      setQueue(queue);
+      setError(err.message);
     }
   };
 
@@ -197,7 +216,25 @@ export const Gpu: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
                     />
                   ))}
                   {node.containers.map((c) => (
-                    <Row key={c.name} icon={<Container className="w-4 h-4" />} name={c.name} kind={`Service · ${c.image}`} />
+                    <Row
+                      key={c.name}
+                      icon={<Container className="w-4 h-4" />}
+                      name={c.name}
+                      kind={`Service · ${c.image}`}
+                      right={
+                        queue && (
+                          <label className="flex items-center gap-2 cursor-pointer" title="It starts again when no job needs the GPU">
+                            <input
+                              type="checkbox"
+                              checked={!!queue.settings.low_priority[node.node_id]?.includes(c.name)}
+                              onChange={(e) => setLowPriority(node.node_id, c.name, e.target.checked)}
+                              className="w-4 h-4 rounded bg-dark-900 border-dark-600"
+                            />
+                            Stop for queued jobs
+                          </label>
+                        )
+                      }
+                    />
                   ))}
                   {node.models.map((m) => {
                     const key = `${m.service_id}/${m.name}`;
@@ -225,11 +262,19 @@ export const Gpu: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
                     );
                   })}
                 </ul>
+                {queue?.stopped_services[node.node_id] && (
+                  <p className="mt-2 text-xs text-gray-400">
+                    Stopped to make room for a job: {queue.stopped_services[node.node_id].join(', ')}. Starts again when no
+                    job needs the GPU.
+                  </p>
+                )}
               </div>
             </div>
           </section>
         );
       })}
+
+      {!!nodes?.length && queue && <GpuQueue queue={queue} onChange={setQueue} reload={refresh} onError={setError} />}
     </div>
   );
 };

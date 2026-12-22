@@ -222,7 +222,7 @@ def test_deploy_failure_is_recorded(demo_client, fake_executor):
     assert demo_client.get("/api/deploy/history").json()[0]["status"] == "error"
 
 
-def test_jobs_lifecycle(demo_client, fake_executor):
+def test_jobs_lifecycle(demo_client, fake_executor, run_gpu_queue):
     state = {"Status": "running", "ExitCode": 0, "StartedAt": "2026-10-15T10:00:00Z", "FinishedAt": ""}
     fake = fake_executor([
         (r"^docker run", CommandResult(0, "f00dfeedbeef\n", "")),
@@ -233,7 +233,9 @@ def test_jobs_lifecycle(demo_client, fake_executor):
         "command": ["python", "train.py", "--epochs", "3"], "gpus": "all",
         "env": {"WANDB_MODE": "offline"}, "volumes": [{"host_path": "./datasets", "container_path": "/data"}],
     }).json()
-    assert job["status"] == "running"
+    assert job["status"] == "queued"
+    run_gpu_queue()
+    assert demo_client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
     run_cmd = next(c for c in fake.commands if c.startswith("docker run"))
     assert "--gpus all" in run_cmd
     assert "/home/homelab/homelab/datasets:/data:rw" in run_cmd

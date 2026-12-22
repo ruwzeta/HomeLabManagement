@@ -19,6 +19,7 @@ import {
   Node,
   Job,
   JobCreate,
+  QueueWhen,
   LLMApiKind,
   LLMEndpoint,
   LLMModel,
@@ -457,6 +458,7 @@ const parseVolumes = (text: string): VolumeMapping[] =>
 
 const statusCls: Record<string, string> = {
   running: 'bg-cyan-950 text-cyan-400 border-cyan-800',
+  queued: 'bg-dark-700 text-gray-300 border-dark-600',
   pending: 'bg-dark-700 text-gray-300 border-dark-600',
   succeeded: 'bg-emerald-950 text-emerald-400 border-emerald-800',
   failed: 'bg-rose-950 text-rose-400 border-rose-800',
@@ -477,6 +479,7 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
     gpus: gpuNodes.length ? 'all' : '',
     shm_size: '8g',
     ipc_host: false,
+    when: 'now' as QueueWhen,
     env: 'PYTHONUNBUFFERED=1',
     volumes: './workspace:/workspace\n./datasets:/data:ro\n./checkpoints:/checkpoints',
   });
@@ -497,7 +500,7 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
     load();
   }, [load]);
 
-  const hasRunning = jobs.some((j) => j.status === 'running' || j.status === 'pending');
+  const hasRunning = jobs.some((j) => ['queued', 'pending', 'running'].includes(j.status));
   useEffect(() => {
     if (!hasRunning) return;
     const t = setInterval(load, 10000);
@@ -520,6 +523,7 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
       gpus: form.gpus || null,
       shm_size: form.shm_size || null,
       ipc_host: form.ipc_host,
+      when: form.when,
     };
     try {
       const job = await api.createJob(payload);
@@ -566,6 +570,7 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
   };
 
   const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name || id;
+  const usesQueue = !!form.gpus && nodes.find((n) => n.id === form.node_id)?.gpu_vendor === 'nvidia';
 
   return (
     <div className="p-5 rounded-2xl bg-dark-800 border border-dark-700 space-y-5">
@@ -626,6 +631,15 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
             <input value={form.shm_size} onChange={(e) => setForm({ ...form, shm_size: e.target.value })} placeholder="8g" className={inputCls} />
           </div>
         </div>
+        {usesQueue && (
+          <div className="md:col-span-2">
+            <label htmlFor="job-when" className="text-[11px] text-gray-400 block mb-1">Start</label>
+            <select id="job-when" value={form.when} onChange={(e) => setForm({ ...form, when: e.target.value as QueueWhen })} className={inputCls}>
+              <option value="now">When the GPU is free</option>
+              <option value="overnight">Overnight</option>
+            </select>
+          </div>
+        )}
         <div className="md:col-span-2">
           <label className="text-[11px] text-gray-400 block mb-1">Command (run with sh -c)</label>
           <input value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} className={inputCls} />
@@ -654,7 +668,7 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
             className="flex items-center space-x-1.5 px-5 py-2 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
           >
             <Play className="w-3.5 h-3.5" />
-            <span>{submitting ? 'Starting (pulling image)...' : 'Launch Job'}</span>
+            <span>{submitting ? (usesQueue ? 'Adding to the queue...' : 'Starting (pulling image)...') : usesQueue ? 'Add to GPU queue' : 'Launch Job'}</span>
           </button>
         </div>
       </form>
@@ -695,6 +709,9 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
                     {j.status}
                     {j.exit_code != null && j.status === 'failed' ? ` (${j.exit_code})` : ''}
                   </span>
+                  {j.status === 'queued' && (
+                    <div className="text-[10px] text-gray-500 mt-1">{j.when === 'overnight' ? 'runs overnight' : 'waits for the GPU'}</div>
+                  )}
                   {j.error && <div className="text-[10px] text-rose-400 mt-1 truncate max-w-[200px]" title={j.error}>{j.error}</div>}
                 </td>
                 <td className="px-4 py-2.5 font-mono text-[11px] text-gray-400">
@@ -705,7 +722,7 @@ const JobsPanel: React.FC<{ nodes: Node[] }> = ({ nodes }) => {
                     <button onClick={() => showLogs(j)} className="p-1.5 text-gray-400 hover:text-white rounded hover:bg-dark-700" title="Logs">
                       <FileText className="w-3.5 h-3.5" />
                     </button>
-                    {(j.status === 'running' || j.status === 'pending') && (
+                    {['queued', 'pending', 'running'].includes(j.status) && (
                       <button
                         onClick={async () => {
                           await api.cancelJob(j.id).catch((e) => setError(e.message));

@@ -392,7 +392,9 @@ class DeploymentLog(BaseModel):
 # Jobs (one-off containers: model training, fine-tuning, batch inference...)
 # ---------------------------------------------------------------------------
 
-JobStatus = Literal["pending", "running", "succeeded", "failed", "cancelled", "unknown"]
+JobStatus = Literal["queued", "pending", "running", "succeeded", "failed", "cancelled", "unknown"]
+# When a job on an NVIDIA GPU may start: as soon as the card has room, or during the overnight hours.
+QueueWhen = Literal["now", "overnight"]
 
 
 class JobCreate(BaseModel):
@@ -407,6 +409,16 @@ class JobCreate(BaseModel):
     shm_size: Optional[str] = Field(default=None, pattern=r"^\d+[bkmg]?$")
     ipc_host: bool = False
     workdir: Optional[str] = None
+    when: QueueWhen = "now"  # NVIDIA GPU jobs only; others start at once
+
+
+class QueueEntry(BaseModel):
+    """A job's place in its node's GPU queue. Kept while it runs, so it can be put back."""
+    queued_at: str
+    training: bool = False  # goes first, and can be paused and continued
+    vram_gb: Optional[float] = None  # estimated need; None when it can't be known
+    front: bool = False  # it was running already
+    problem: Optional[str] = None  # why it couldn't start the last time it was tried
 
 
 class Job(JobCreate):
@@ -418,6 +430,41 @@ class Job(JobCreate):
     finished_at: Optional[str] = None
     exit_code: Optional[int] = None
     error: Optional[str] = None
+    queue: Optional[QueueEntry] = None  # None for jobs that don't go through the GPU queue
+
+
+class QueueSettings(BaseModel):
+    """The overnight hours (local time, TZ) and the services that may be stopped to make room for a job."""
+    start: str = Field(default="23:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(default="07:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    low_priority: dict[str, list[str]] = {}  # node id -> container names
+
+
+class QueueItem(BaseModel):
+    id: str
+    name: str
+    node_id: str
+    node_name: str
+    training: bool
+    ml: bool  # an ML Studio run rather than an AI Lab job
+    when: QueueWhen
+    status: JobStatus
+    epoch: Optional[int] = None
+    epochs: Optional[int] = None
+    vram_gb: Optional[float] = None
+    note: str = ""  # what it is waiting for, or when it pauses
+
+
+class QueueView(BaseModel):
+    settings: QueueSettings
+    overnight: bool  # whether it is overnight now
+    clock: str  # HomeOrch's local time, which the hours refer to
+    jobs: list[QueueItem]
+    stopped_services: dict[str, list[str]]  # node id -> services stopped for a job, started again afterwards
+
+
+class QueueChange(BaseModel):
+    when: QueueWhen
 
 
 # ---------------------------------------------------------------------------
@@ -808,9 +855,11 @@ class MLRunCreate(BaseModel):
     image: Optional[str] = None  # override the container image
     # Overrides of the plan's training parameters for this run only (epochs, batch...).
     params: dict[str, str | int | float | bool] = {}
+    # On an NVIDIA GPU: when it may start. Training waits for the night unless told otherwise.
+    when: Optional[QueueWhen] = None
 
 
-MLRunStatus = Literal["pending", "running", "succeeded", "failed", "cancelled", "unknown"]
+MLRunStatus = Literal["queued", "pending", "running", "succeeded", "failed", "cancelled", "unknown"]
 
 
 class MLRun(MLRunCreate):

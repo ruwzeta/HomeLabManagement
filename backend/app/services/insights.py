@@ -473,7 +473,7 @@ async def summary(days: int, sampling: bool, now: Optional[float] = None) -> Ins
 
     ml = []
     for r in rows["ml_runs"]:
-        if r.status in ("pending", "running"):
+        if r.status in ("queued", "pending", "running"):
             continue
         failed = r.status in ("failed", "unknown")
         ml.append((failed, _minutes(r.created_at, r.finished_at)))
@@ -483,7 +483,7 @@ async def summary(days: int, sampling: bool, now: Optional[float] = None) -> Ins
 
     jobs = []
     for j in rows["jobs"]:
-        if j.status in ("pending", "running"):
+        if j.status in ("queued", "pending", "running"):
             continue
         failed = j.status in ("failed", "unknown")
         jobs.append((failed, _minutes(j.started_at or j.created_at, j.finished_at)))

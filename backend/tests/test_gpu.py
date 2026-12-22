@@ -40,7 +40,7 @@ def agent(monkeypatch):
 
     def handler(request):
         fake.calls += 1
-        assert request.url.path == "/gpu"
+        assert request.url.path in ("/gpu", "/awake")
         if isinstance(fake.reply, Exception):
             raise fake.reply
         return fake.reply
@@ -134,11 +134,12 @@ def test_gpu_containers_are_told_apart_from_the_rest(docker):
 
 # --- Gaming mode ------------------------------------------------------------
 
-def test_gaming_mode_stops_gpu_work_and_restores_services(client, agent, docker):
+def test_gaming_mode_stops_gpu_work_and_restores_services(client, agent, docker, run_gpu_queue):
     client.get("/api/gpu")
     node_id = local_node(client)["id"]
     job = client.post("/api/jobs", json={"name": "Fine-tune", "node_id": node_id, "image": "torch", "gpus": "all"}).json()
-    assert job["status"] == "running"
+    run_gpu_queue()
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
     docker.running = {
         job["container_name"]: container(job["container_name"], labels={"homeorch.job": job["id"]}),
         "ollama": container("ollama"),
@@ -153,17 +154,19 @@ def test_gaming_mode_stops_gpu_work_and_restores_services(client, agent, docker)
     assert state["stopped_containers"] == ["ollama"] and [j["id"] for j in state["stopped_jobs"]] == [job["id"]]
     assert list(docker.running) == ["web"]
     stopped = client.get(f"/api/jobs/{job['id']}").json()
-    assert stopped["status"] == "cancelled" and stopped["error"] == "Stopped by Gaming mode"
+    assert stopped["status"] == "queued"
 
-    # GPU jobs are held; CPU jobs still run.
-    payload = {"name": "x", "node_id": node_id, "image": "alpine"}
-    held = client.post("/api/jobs", json={**payload, "gpus": "all"})
-    assert held.status_code == 409 and "Gaming mode is on" in held.json()["detail"]
-    assert client.post("/api/jobs", json=payload).json()["status"] == "running"
+    # The queue is held; CPU jobs still run.
+    run_gpu_queue()
+    [waiting] = client.get("/api/gpu/queue").json()["jobs"]
+    assert waiting["id"] == job["id"] and waiting["note"] == "Waits until Gaming mode ends"
+    cpu = client.post("/api/jobs", json={"name": "x", "node_id": node_id, "image": "alpine"}).json()
+    assert cpu["status"] == "running"
 
     state = client.post(f"/api/gpu/{node_id}/gaming/end").json()
     assert state["phase"] == "off" and state["problems"] == [] and "ollama" in docker.running
-    assert client.post("/api/jobs", json={**payload, "gpus": "all"}).json()["status"] == "running"
+    run_gpu_queue()
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
 
 
 def test_starting_twice_keeps_what_the_first_start_stopped(client, agent, docker):
@@ -201,27 +204,14 @@ def test_a_restart_while_freeing_leaves_a_way_out(client, agent, docker):
     assert "ollama" in docker.running
 
 
-def test_job_still_launching_when_gaming_starts_is_stopped(client, agent, docker):
-    client.get("/api/gpu")
-    node_id = local_node(client)["id"]
-
-    def slow_pull(_):
-        # Gaming mode starts while `docker run` is still pulling the image.
-        asyncio.run(db.save_setting(f"gaming:{node_id}", json.dumps({"node_id": node_id, "phase": "ready"})))
-        return OK
-
-    docker.executor.rules.insert(0, (r"^docker run", slow_pull))
-    job = client.post("/api/jobs", json={"name": "x", "node_id": node_id, "image": "big", "gpus": "all"}).json()
-    assert job["status"] == "cancelled" and job["error"] == "Stopped by Gaming mode"
-    assert any(c.startswith("docker stop") and job["container_name"] in c for c in docker.executor.commands)
-
-
 def test_stopping_a_training_run_updates_the_run(client, agent, docker):
     client.get("/api/gpu")
     node_id = local_node(client)["id"]
     run = MLRun(id="abcdef1234", job_id="abcdef1234", plan_id="p", kind="train", name="Birds", framework="ultralytics",
                 task="detect", node_id=node_id, status="running", created_at=db.now_iso(), output_dir="/x", epoch=3, epochs=50)
     asyncio.run(db.save_ml("ml_runs", run))
+    asyncio.run(db.save_job(Job(id=run.id, name="Birds", node_id=node_id, image="img", gpus="all", status="running",
+                                container_name="homeorch-job-abcdef1234", created_at=run.created_at)))
     docker.running = {"homeorch-job-abcdef1234": container("homeorch-job-abcdef1234", labels={"homeorch.job": "abcdef1234"})}
     [view] = client.get("/api/gpu").json()
     assert view["jobs"][0] == {"id": "abcdef1234", "name": "Birds", "training": True, "epoch": 3, "epochs": 50}
@@ -232,27 +222,7 @@ def test_stopping_a_training_run_updates_the_run(client, agent, docker):
     assert view["jobs"][0]["epoch"] == 41
     client.post(f"/api/gpu/{node_id}/gaming/start")
     saved = asyncio.run(db.get_ml("ml_runs", "abcdef1234"))
-    assert saved.status == "cancelled" and saved.summary == "Stopped by Gaming mode" and saved.epoch == 41
-
-
-def test_training_stopped_by_gaming_mode_can_be_resumed_after_it(client, agent, docker):
-    client.get("/api/gpu")
-    node_id = local_node(client)["id"]
-    run = MLRun(id="abcdef1234", job_id="abcdef1234", plan_id="p", kind="train", name="Birds", framework="ultralytics",
-                task="detect", node_id=node_id, status="running", created_at=db.now_iso(), output_dir="/x", epoch=3, epochs=50)
-    job = Job(id=run.id, name="Birds", node_id=node_id, image="img", gpus="all", status="running",
-              container_name="homeorch-job-abcdef1234", created_at=run.created_at)
-    asyncio.run(db.save_ml("ml_runs", run))
-    asyncio.run(db.save_job(job))
-    docker.executor.rules.insert(0, (r"^cat .*config\.json", ex.CommandResult(0, '{"run_id": "abcdef1234"}', "")))
-    docker.running = {job.container_name: container(job.container_name, labels={"homeorch.job": run.id})}
-    client.post(f"/api/gpu/{node_id}/gaming/start")
-    held = client.post(f"/api/ml/runs/{run.id}/resume")
-    assert held.status_code == 409 and "Gaming mode is on" in held.json()["detail"]
-    assert [j["id"] for j in client.post(f"/api/gpu/{node_id}/gaming/end").json()["stopped_jobs"]] == [run.id]
-    assert client.post(f"/api/ml/runs/{run.id}/resume").json()["status"] == "running"
-    [node] = client.get("/api/gpu/gaming").json()
-    assert node["gaming"]["stopped_jobs"] == []
+    assert saved.status == "queued" and saved.epoch == 41
 
 
 def test_models_outside_homeorch_are_unloaded_or_reported(client, agent, docker, monkeypatch):

@@ -308,7 +308,39 @@ export interface DeploymentLog {
   log_output: string;
 }
 
-export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+export type JobStatus = 'queued' | 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+
+/** When a job on an NVIDIA GPU may start: as soon as the card has room, or in the overnight hours. */
+export type QueueWhen = 'now' | 'overnight';
+
+export interface QueueSettings {
+  start: string;
+  end: string;
+  low_priority: Record<string, string[]>;
+}
+
+export interface QueueItem {
+  id: string;
+  name: string;
+  node_id: string;
+  node_name: string;
+  training: boolean;
+  ml: boolean;
+  when: QueueWhen;
+  status: JobStatus;
+  epoch?: number | null;
+  epochs?: number | null;
+  vram_gb?: number | null;
+  note: string;
+}
+
+export interface QueueView {
+  settings: QueueSettings;
+  overnight: boolean;
+  clock: string;
+  jobs: QueueItem[];
+  stopped_services: Record<string, string[]>;
+}
 
 export interface JobCreate {
   name: string;
@@ -321,6 +353,7 @@ export interface JobCreate {
   shm_size?: string | null;
   ipc_host: boolean;
   workdir?: string | null;
+  when?: QueueWhen;
 }
 
 export interface Job extends JobCreate {
@@ -811,6 +844,7 @@ export interface MLRunInput {
   export_format: 'onnx' | 'torchscript' | 'openvino' | 'engine' | 'tflite' | 'coreml' | 'ncnn';
   image?: string | null;
   params: Record<string, string | number | boolean>;
+  when?: QueueWhen | null;
 }
 
 export interface MLRun extends MLRunInput {

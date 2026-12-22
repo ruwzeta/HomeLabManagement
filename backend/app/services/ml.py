@@ -153,6 +153,7 @@ def build_run(run: MLRun, plan: MLPlan, dataset: Optional[MLDataset], node: Node
         created_at=run.created_at,
         name=run.name,
         node_id=node.id,
+        when=run.when or "now",
         image=image,
         command=["python", f"/ml/runs/{run.id}/runner.py", f"/ml/runs/{run.id}/config.json"],
         env={"PYTHONUNBUFFERED": "1", "YOLO_CONFIG_DIR": "/ml/.ultralytics"},
@@ -167,7 +168,8 @@ def build_run(run: MLRun, plan: MLPlan, dataset: Optional[MLDataset], node: Node
     return job, cfg
 
 
-def launch(node: Node, job: Job, run: MLRun, cfg: dict) -> None:
+def write_files(node: Node, run: MLRun, cfg: dict) -> None:
+    """The run's folder with everything its container needs to start, now or later from the queue."""
     rdir = run.output_dir  # a resumed run stays where it started, even if the node's deploy dir changed
     root = posixpath.dirname(posixpath.dirname(rdir))
     with ex.get_executor(node) as executor:
@@ -177,22 +179,32 @@ def launch(node: Node, job: Job, run: MLRun, cfg: dict) -> None:
             raise MLError(f"Can't create {rdir} on {node.name}: {(result.stderr or result.stdout).strip()}")
         executor.write_file(f"{rdir}/runner.py", RUNNER_SCRIPT)
         executor.write_file(f"{rdir}/config.json", json.dumps(cfg, indent=1))
+
+
+def launch(node: Node, job: Job, run: MLRun, cfg: dict) -> None:
+    write_files(node, run, cfg)
     job_service.launch_job(node, job)
 
 
-def prepare_resume(node: Node, run: MLRun, job: Job) -> dict:
-    """Clears what the stopped container left behind and returns the config that continues its training."""
+def has_saved_epoch(node: Node, run: MLRun) -> bool:
     rdir = shlex.quote(run.output_dir)
     with ex.get_executor(node) as executor:
+        return executor.run(f"test -f {rdir}/resume.pt || test -f {rdir}/train/weights/last.pt").ok
+
+
+def launch_from_folder(node: Node, job: Job, run: MLRun) -> None:
+    """Starts a run whose folder is already on the node. Training continues from its last saved epoch, if any."""
+    rdir = shlex.quote(run.output_dir)
+    resume = run.kind == "train" and has_saved_epoch(node, run)
+    with ex.get_executor(node) as executor:
         config = _load_json(executor.run(f"cat {rdir}/config.json").stdout)
-        saved = executor.run(f"test -f {rdir}/resume.pt || test -f {rdir}/train/weights/last.pt")
-        if not config or not saved.ok:
-            raise MLError("There is no saved epoch to resume from. Start a new training run instead.")
+        if not config:
+            raise MLError(f"The run's folder is missing from {node.name}. Start a new run instead.")
         # The old result would otherwise be read as this one's.
         result = executor.run(f"docker rm -f {shlex.quote(job.container_name)} >/dev/null 2>&1; rm -f {rdir}/result.json")
         if not result.ok:
             raise MLError(f"Can't clear the old result on {node.name}: {(result.stderr or result.stdout).strip()}")
-    return {**config, "run_id": run.id, "resume": True}
+    launch(node, job, run, {**config, "run_id": run.id, "resume": resume})
 
 
 def _load_json(text: str) -> Optional[dict]:

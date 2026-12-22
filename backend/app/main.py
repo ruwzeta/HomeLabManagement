@@ -26,7 +26,7 @@ from app.services.llm import LLMError
 from app.services.media import MediaError
 from app.services.ml import MLError
 from app.services import (
-    backup_scheduler, backup_service, gaming, insights as insights_service, update_scheduler, update_service,
+    backup_scheduler, backup_service, gaming, gpu_queue, insights as insights_service, update_scheduler, update_service,
 )
 from app.services.restic import BackupError
 from app.services.os_updates import UpdateError
@@ -38,6 +38,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 async def lifespan(app: FastAPI):
     await init_db()
     await gaming.recover_interrupted()
+    await gpu_queue.recover()
     if API_TOKEN_GENERATED:
         logging.getLogger("homeorch").warning(
             "No HOMEORCH_API_TOKEN set, so HomeOrch generated one and saved it in %s. "
@@ -47,8 +48,9 @@ async def lifespan(app: FastAPI):
     scheduler = asyncio.create_task(update_scheduler.run_forever()) if settings.update_scheduler else None
     sampler = asyncio.create_task(insights_service.run_forever()) if settings.metrics_sampler else None
     backups_task = asyncio.create_task(backup_scheduler.run_forever()) if settings.backup_scheduler else None
+    queue_task = asyncio.create_task(gpu_queue.run_forever(llm._all_endpoints)) if settings.gpu_queue else None
     yield
-    for task in (scheduler, sampler, backups_task):
+    for task in (scheduler, sampler, backups_task, queue_task):
         if task:
             task.cancel()
     await update_service.shutdown()

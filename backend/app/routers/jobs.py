@@ -8,7 +8,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from app.context import require_node
 from app.database import delete_job, get_all_nodes, get_job, list_jobs, now_iso, save_job
 from app.models import Job, JobCreate
-from app.services import gaming, jobs as job_service
+from app.services import gpu_jobs, jobs as job_service
 from app.services.docker_ops import DockerError
 from app.services.streaming import iterate_blocking
 
@@ -23,16 +23,8 @@ async def _require_job(job_id: str) -> Job:
 
 
 async def _refresh(job: Job) -> Job:
-    if job.status in ("succeeded", "failed", "cancelled"):
-        return job
     node = next((n for n in await get_all_nodes() if n.id == job.node_id), None)
-    if not node:
-        return job
-    before = job.model_dump()
-    job = await asyncio.to_thread(job_service.refresh_job_status, node, job)
-    if job.model_dump() != before:
-        await save_job(job)
-    return job
+    return await gpu_jobs.refresh_job(node, job) if node else job
 
 
 @router.get("", response_model=List[Job])
@@ -45,12 +37,11 @@ async def get_jobs(node_id: Optional[str] = None, refresh: bool = Query(default=
 
 @router.post("", response_model=Job)
 async def create_job(payload: JobCreate):
-    """Starts a detached container (e.g. a training run) on the chosen node."""
+    """Starts a detached container (e.g. a training run) on the chosen node.
+    Jobs for an NVIDIA GPU wait in that node's queue until the card has room for them."""
     node = await require_node(payload.node_id)
     if payload.gpus and not node.has_gpu:
         raise HTTPException(status_code=400, detail=f"Node '{node.name}' has no GPU configured.")
-    if payload.gpus:
-        await gaming.require_gpu_free_for_jobs(node)
     job_id = uuid.uuid4().hex[:10]
     job = Job(
         id=job_id,
@@ -58,6 +49,9 @@ async def create_job(payload: JobCreate):
         created_at=now_iso(),
         **payload.model_dump(),
     )
+    if gpu_jobs.uses_queue(node, job):
+        await gpu_jobs.enqueue(job)
+        return job
     await save_job(job)
     try:
         await asyncio.to_thread(job_service.launch_job, node, job)
@@ -67,8 +61,6 @@ async def create_job(payload: JobCreate):
         job.status = "failed"
         job.error = str(e)
     await save_job(job)
-    if job.status == "running" and await gaming.stop_if_gaming(node, job):
-        return await _require_job(job.id)
     return job
 
 
@@ -99,11 +91,13 @@ async def get_job_logs(
 async def cancel_job(job_id: str):
     job = await _require_job(job_id)
     node = await require_node(job.node_id)
-    if job.status in ("pending", "running", "unknown"):
-        await asyncio.to_thread(job_service.cancel_job, node, job)
+    if job.status in ("queued", "pending", "running", "unknown"):
+        if job.status != "queued":
+            await asyncio.to_thread(job_service.cancel_job, node, job)
         job.status = "cancelled"
         job.finished_at = now_iso()
         await save_job(job)
+        gpu_jobs.wake.set()
     return job
 
 

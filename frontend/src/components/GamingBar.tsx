@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
-import { AlertTriangle, Gamepad2, Loader2, Play, X } from 'lucide-react';
+import { AlertTriangle, Gamepad2, Loader2, X } from 'lucide-react';
 import type { GamingNode } from '../types';
-import { canResume, jobProgress, type Gaming } from './useGaming';
+import { jobProgress, type Gaming } from './useGaming';
 
 const btn =
   'flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-50 disabled:cursor-not-allowed';
@@ -61,7 +61,7 @@ const Problems: React.FC<{ items: string[] }> = ({ items }) => (
 );
 
 const Banner: React.FC<{ node: GamingNode; gaming: Gaming }> = ({ node, gaming }) => {
-  const { phase, problems, free_mb: free, total_mb: total, stopped_jobs: jobs } = node.gaming;
+  const { phase, problems, free_mb: free, total_mb: total } = node.gaming;
   const attention = problems.length > 0;
   const tone = attention
     ? 'bg-amber-950/30 border-amber-700/60'
@@ -76,13 +76,11 @@ const Banner: React.FC<{ node: GamingNode; gaming: Gaming }> = ({ node, gaming }
     detail = 'Stopping jobs, services and models. This can take up to 15 seconds.';
   } else if (phase === 'ready') {
     title = free != null && total != null ? `Ready to play: ${gb(free)} of ${gb(total)} free` : 'Ready to play';
-    detail = `${stoppedSummary(node)} New GPU jobs on ${node.node_name} are held.`;
+    detail = `${stoppedSummary(node)} The GPU queue waits until you end Gaming mode.`;
   } else if (phase === 'attention') {
     title = `Something is still using the GPU on ${node.node_name}`;
   } else {
     title = attention ? 'Gaming mode ended, but not everything came back' : 'Gaming mode ended';
-    const lost = jobs.filter((j) => !canResume(j));
-    if (lost.length) detail = `Stopped, and to be started again by hand: ${lost.map((j) => j.name).join(', ')}.`;
   }
 
   return (
@@ -99,21 +97,6 @@ const Banner: React.FC<{ node: GamingNode; gaming: Gaming }> = ({ node, gaming }
           <div className="text-sm font-semibold text-white">{title}</div>
           {detail && <div className="text-xs text-gray-300 mt-0.5">{detail}</div>}
           {attention && <Problems items={problems} />}
-          {phase === 'off' && (
-            <ul className="mt-1.5 space-y-1.5">
-              {jobs.filter(canResume).map((j) => (
-                <li key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-300">
-                  <span className="break-words min-w-0">
-                    {j.name}, stopped after {jobProgress(j)}
-                  </span>
-                  <button onClick={() => gaming.resume(node.node_id, j.id)} disabled={gaming.busy === node.node_id} className={btnGame}>
-                    <Play className="w-3.5 h-3.5" />
-                    Resume training
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       </div>
       {phase !== 'freeing' && (
@@ -145,8 +128,8 @@ const ConfirmDialog: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
     return () => window.removeEventListener('keydown', onKey);
   });
   if (!confirming) return null;
-  const resumable = confirming.jobs.filter(canResume).length;
-  const all = resumable === confirming.jobs.length;
+  const training = confirming.jobs.some((j) => j.training);
+  const others = confirming.jobs.some((j) => !j.training);
   return (
     <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={cancelStart}>
       <div
@@ -168,8 +151,9 @@ const ConfirmDialog: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
           ))}
         </ul>
         <p className="text-xs text-gray-400">
-          {resumable > 0 && 'You can resume training afterwards. It continues after its last finished epoch. '}
-          {!all && (resumable > 0 ? 'Other jobs start from the beginning.' : 'Stopped jobs start from the beginning when you run them again.')}
+          After you end Gaming mode, the queue starts {confirming.jobs.length === 1 ? 'it' : 'them'} again.{' '}
+          {training && 'Training continues after its last finished epoch, overnight if that is when it runs. '}
+          {others && (training ? 'Other jobs start from the beginning.' : 'It starts from the beginning.')}
         </p>
         <div className="flex justify-end gap-2">
           <button onClick={cancelStart} className={btnNeutral} autoFocus>
@@ -188,7 +172,7 @@ const ConfirmDialog: React.FC<{ gaming: Gaming }> = ({ gaming }) => {
 export const GamingBar: React.FC<{ gaming: Gaming; onOpenGpu: () => void }> = ({ gaming, onOpenGpu }) => {
   const { nodes, error } = gaming;
   if (!nodes.length) return null;
-  const shown = nodes.filter((n) => n.gaming.phase !== 'off' || n.gaming.problems.length || n.gaming.stopped_jobs.length);
+  const shown = nodes.filter((n) => n.gaming.phase !== 'off' || n.gaming.problems.length);
   const idle = nodes.filter((n) => n.gaming.phase === 'off');
   return (
     <>

@@ -14,6 +14,9 @@ import type {
   GamingNode,
   GamingState,
   GpuNode,
+  QueueSettings,
+  QueueView,
+  QueueWhen,
   DeploymentLog,
   Job,
   JobCreate,
@@ -190,6 +193,11 @@ export const api = {
   getGaming: () => json<GamingNode[]>('/gpu/gaming'),
   gamingAction: (nodeId: string, action: 'start' | 'end' | 'dismiss') =>
     json<GamingState>(`/gpu/${enc(nodeId)}/gaming/${action}`, { method: 'POST' }),
+  getGpuQueue: () => json<QueueView>('/gpu/queue'),
+  setGpuQueueSettings: (value: QueueSettings) =>
+    json<QueueSettings>('/gpu/queue/settings', { method: 'PUT', body: JSON.stringify(value) }),
+  setQueueWhen: (jobId: string, when: QueueWhen) =>
+    json<QueueView>(`/gpu/queue/${enc(jobId)}/when`, { method: 'POST', body: JSON.stringify({ when }) }),
 
   // Containers
   getContainers: (id: string, all = true) =>

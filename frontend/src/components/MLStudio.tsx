@@ -38,6 +38,7 @@ import type {
   MLRunInput,
   MLRunKind,
   MLTask,
+  QueueWhen,
   SahiParams,
   TrainParams,
 } from '../types';
@@ -57,6 +58,7 @@ const btnCls = 'flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs fon
 
 const statusCls: Record<string, string> = {
   running: 'bg-cyan-950 text-cyan-400 border-cyan-800',
+  queued: 'bg-dark-700 text-gray-300 border-dark-600',
   pending: 'bg-dark-700 text-gray-300 border-dark-600',
   succeeded: 'bg-emerald-950 text-emerald-400 border-emerald-800',
   failed: 'bg-rose-950 text-rose-400 border-rose-800',
@@ -1030,6 +1032,7 @@ const RunLauncher: React.FC<{
   const [weights, setWeights] = useState<string>('');
   const [customWeights, setCustomWeights] = useState('');
   const [device, setDevice] = useState('auto');
+  const [whenChoice, setWhenChoice] = useState<QueueWhen | null>(null);
   const [source, setSource] = useState('');
   const [conf, setConf] = useState(0.25);
   const [iou, setIou] = useState(0.7);
@@ -1045,6 +1048,8 @@ const RunLauncher: React.FC<{
   const custom = plan.framework === 'pytorch';
   const sahiAllowed = plan.framework === 'ultralytics' && (kind === 'predict' || ((kind === 'val' || kind === 'test') && plan.task === 'detect'));
   const needsWeights = custom && kind !== 'train';
+  const usesQueue = device !== 'cpu' && (!node || node.gpu_vendor === 'nvidia');
+  const when = whenChoice ?? (kind === 'train' ? 'overnight' : 'now');
 
   const launch = async () => {
     setLaunching(true);
@@ -1068,6 +1073,7 @@ const RunLauncher: React.FC<{
         export_format: exportFormat,
         image: null,
         params,
+        when,
       });
       if (run.status === 'failed') setError(run.error || 'The run failed to start');
       onLaunched(run);
@@ -1137,6 +1143,15 @@ const RunLauncher: React.FC<{
             ))}
           </select>
         </div>
+        {usesQueue && (
+          <div>
+            <label htmlFor="run-when" className={labelCls}>Start</label>
+            <select id="run-when" value={when} onChange={(e) => setWhenChoice(e.target.value as QueueWhen)} className={inputCls}>
+              <option value="now">When the GPU is free</option>
+              <option value="overnight">Overnight{kind === 'train' ? ', paused during the day' : ''}</option>
+            </select>
+          </div>
+        )}
         <div>
           <label className={labelCls}>Weights</label>
           <select value={weights} onChange={(e) => setWeights(e.target.value)} className={inputCls}>
@@ -1276,7 +1291,7 @@ const RunLauncher: React.FC<{
           className={`${btnCls} px-5 py-2 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white flex-shrink-0`}
         >
           <Play className="w-3.5 h-3.5" />
-          <span>{launching ? 'Starting (pulling image)...' : `Start ${KIND_LABEL[kind].toLowerCase()}`}</span>
+          <span>{launching ? (usesQueue ? 'Adding to the queue...' : 'Starting (pulling image)...') : `Start ${KIND_LABEL[kind].toLowerCase()}`}</span>
         </button>
       </div>
     </div>
@@ -1576,6 +1591,10 @@ const RunsTable: React.FC<{
     await reload();
     setResuming(null);
   };
+  const runNow = async (run: MLRun) => {
+    await api.setQueueWhen(run.id, 'now').catch((e) => onError(e.message));
+    await reload();
+  };
   const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name || id;
   const planName = (id: string) => plans.find((p) => p.id === id)?.name;
   return (
@@ -1619,6 +1638,12 @@ const RunsTable: React.FC<{
                       stopped after epoch {r.epoch}/{r.epochs}
                     </div>
                   )}
+                  {r.status === 'queued' && (
+                    <div className="text-[10px] text-gray-500 mt-1">
+                      {r.when === 'overnight' ? 'runs overnight' : 'waits for the GPU'}
+                      {r.epoch ? `, continues after epoch ${r.epoch}/${r.epochs}` : ''}
+                    </div>
+                  )}
                   {r.kind === 'train' && r.status === 'running' && r.epochs && (
                     <div className="mt-1.5 w-28">
                       <div className="h-1.5 rounded-full bg-dark-700 overflow-hidden">
@@ -1649,7 +1674,17 @@ const RunsTable: React.FC<{
                     <button onClick={() => onLogs(r)} className="p-1.5 text-gray-400 hover:text-white rounded hover:bg-dark-700" title="Logs">
                       <FileText className="w-3.5 h-3.5" />
                     </button>
-                    {(r.status === 'running' || r.status === 'pending') && (
+                    {r.status === 'queued' && r.when === 'overnight' && (
+                      <button
+                        onClick={() => runNow(r)}
+                        className="p-1.5 text-emerald-400 hover:bg-emerald-950/40 rounded"
+                        title="Run now"
+                        aria-label={`Run ${r.name} now`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {['queued', 'pending', 'running'].includes(r.status) && (
                       <button
                         onClick={async () => {
                           await api.cancelMLRun(r.id).catch((e) => onError(e.message));
@@ -1724,7 +1759,7 @@ export const MLStudio: React.FC<MLStudioProps> = ({ nodes }) => {
   }, [loadDatasets, loadPlans, loadRuns]);
 
   // Poll while anything is running.
-  const active = runs.some((r) => r.status === 'running' || r.status === 'pending');
+  const active = runs.some((r) => ['queued', 'pending', 'running'].includes(r.status));
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(loadRuns, 10000);

@@ -2,9 +2,9 @@
 Gaming mode: frees a node's NVIDIA GPU before playing, and gives it back afterwards.
 
 Starting it stops the node's GPU jobs and GPU containers and unloads models from LLM
-servers HomeOrch doesn't run itself. While it is on, new GPU jobs on the node are refused.
-Ending it starts the containers it stopped. Stopped jobs are not restarted; ML Studio training
-can be resumed.
+servers HomeOrch doesn't run itself. Stopped jobs go back to the front of the GPU queue
+(``gpu_queue.py``), which starts nothing on the node while Gaming mode is on.
+Ending it starts the containers it stopped and lets the queue go on.
 """
 import asyncio
 import logging
@@ -12,8 +12,8 @@ from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 from app import database as db
-from app.models import GamingJob, GamingNode, GamingState, GpuContainer, GpuNode, Job, LLMEndpoint, LoadedModel, Node
-from app.services import docker_ops, executor as ex, host_agent, jobs as job_service, llm, ml as ml_service
+from app.models import GamingJob, GamingNode, GamingState, GpuContainer, GpuNode, LLMEndpoint, LoadedModel, Node
+from app.services import docker_ops, executor as ex, gpu_jobs, host_agent, llm, ml as ml_service
 from app.services.docker_ops import DockerError
 from app.services.llm import LLMError
 
@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 STOP_GRACE = 10          # seconds a job or service gets to exit before it is killed
 MODEL_TIMEOUT = 5.0      # an LLM server that doesn't answer by then is treated as not running
 SETTLE_SECONDS = 1.0     # the driver releases memory shortly after a process ends
-STOPPED_BY = "Stopped by Gaming mode"
 INTERRUPTED = "HomeOrch restarted before the GPU was free. Try again, or end Gaming mode."
 HOST_ALIASES = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
 
@@ -55,12 +54,6 @@ async def recover_interrupted() -> None:
         if state.phase == "freeing":
             state.phase, state.problems = "attention", [INTERRUPTED]
             await _save(state)
-
-
-async def require_gpu_free_for_jobs(node: Node) -> None:
-    """Refuses a new GPU job while the node is in Gaming mode."""
-    if (await get_state(node.id)).active:
-        raise GamingError(f"Gaming mode is on for {node.name}, so GPU jobs are held. End Gaming mode, then start it again.")
 
 
 async def nvidia_nodes() -> List[Node]:
@@ -149,28 +142,6 @@ async def gaming_nodes() -> List[GamingNode]:
 # Start and end
 # ---------------------------------------------------------------------------
 
-async def _mark_stopped(node: Node, job_id: str) -> None:
-    now = db.now_iso()
-    job = await db.get_job(job_id)
-    if job:
-        job.status, job.finished_at, job.error = "cancelled", now, STOPPED_BY
-        await db.save_job(job)
-    run = await db.get_ml("ml_runs", job_id)
-    if run:
-        await asyncio.to_thread(ml_service.update_progress, node, run)
-        run.status, run.finished_at, run.summary, run.result_loaded = "cancelled", now, STOPPED_BY, True
-        await db.save_ml("ml_runs", run)
-
-
-async def stop_if_gaming(node: Node, job: Job) -> bool:
-    """For a job that was still being launched (pulling its image, say) when Gaming mode started."""
-    if not job.gpus or not (await get_state(node.id)).active:
-        return False
-    await asyncio.to_thread(job_service.cancel_job, node, job, STOP_GRACE)
-    await _mark_stopped(node, job.id)
-    return True
-
-
 async def _guarded(what: str, action, problems: List[str]) -> bool:
     try:
         await action
@@ -180,12 +151,29 @@ async def _guarded(what: str, action, problems: List[str]) -> bool:
         return False
 
 
-def _stop_container(node: Node, name: str) -> None:
+def stop_container(node: Node, name: str) -> None:
     docker_ops.validate_container_ref(name)
     with ex.get_executor(node) as executor:
         result = executor.run(f"docker stop -t {STOP_GRACE} {name}", timeout=STOP_GRACE + 30)
     if not result.ok and "No such container" not in result.stderr:
         raise DockerError((result.stderr or result.stdout).strip()[:300] or "docker stop failed")
+
+
+async def unload_models(node: Node, endpoints: List[LLMEndpoint], problems: List[str]) -> List[str]:
+    """Unloads what LLM servers on the node hold in GPU memory. Returns the names of the unloaded models."""
+    by_id = {e.service_id: e for e in endpoints}
+    unloaded: List[str] = []
+
+    async def unload(model: LoadedModel) -> None:
+        if not model.can_unload:
+            raise LLMError("this server can't unload it. Close the server to free its memory.")
+        await llm.set_model_loaded(by_id[model.service_id], model.name, False)
+
+    for model in await _models_on(node, endpoints):
+        if await _guarded(f"{model.name} is still loaded in {model.service_name}",
+                          asyncio.wait_for(unload(model), 15), problems):
+            unloaded.append(model.name)
+    return unloaded
 
 
 async def _free(node: Node, state: GamingState, endpoints: List[LLMEndpoint]) -> None:
@@ -204,24 +192,16 @@ async def _free(node: Node, state: GamingState, endpoints: List[LLMEndpoint]) ->
     await _save(state)
 
     async def stop(container: GpuContainer) -> None:
-        await asyncio.to_thread(_stop_container, node, container.name)
-        if container.job_id:
-            await _mark_stopped(node, container.job_id)
+        job = await db.get_job(container.job_id) if container.job_id else None
+        if job is None:
+            await asyncio.to_thread(stop_container, node, container.name)
+        elif not await gpu_jobs.stop_and_requeue(node, job, STOP_GRACE):
+            state.stopped_jobs = [j for j in state.stopped_jobs if j.id != job.id]  # it had just finished
 
     await asyncio.gather(*(_guarded(f"{c.name} is still running", stop(c), problems) for c in containers))
 
     # Servers HomeOrch runs were just stopped, so what still answers runs outside it.
-    by_id = {e.service_id: e for e in endpoints}
-
-    async def unload(model: LoadedModel) -> None:
-        if not model.can_unload:
-            raise LLMError("this server can't unload it. Close the server to free its memory.")
-        await llm.set_model_loaded(by_id[model.service_id], model.name, False)
-
-    for model in await _models_on(node, endpoints):
-        if await _guarded(f"{model.name} is still loaded in {model.service_name}",
-                          asyncio.wait_for(unload(model), 15), problems):
-            state.unloaded_models.append(model.name)
+    state.unloaded_models += await unload_models(node, endpoints, problems)
 
     await asyncio.sleep(SETTLE_SECONDS)
     cards = [g for g in (await asyncio.to_thread(docker_ops.host_metrics, node)).gpus
@@ -252,7 +232,7 @@ async def start(node: Node, endpoints: List[LLMEndpoint]) -> GamingState:
             if not state.active:
                 state = GamingState(node_id=node.id, started_at=db.now_iso())
             state.phase, state.problems = "freeing", []
-            await _save(state)  # from here on new GPU jobs are refused
+            await _save(state)  # from here on the queue starts nothing
             try:
                 await _free(node, state, endpoints)
             except Exception as exc:
@@ -276,23 +256,11 @@ async def end(node: Node) -> GamingState:
                          problems)
                 for name in state.stopped_containers))
             failed = [n for n, ok in zip(state.stopped_containers, results) if not ok]
-            await _save(GamingState(node_id=node.id, problems=problems, stopped_containers=failed,
-                                    stopped_jobs=state.stopped_jobs))
+            await _save(GamingState(node_id=node.id, problems=problems, stopped_containers=failed))
+            gpu_jobs.wake.set()
 
     await _run_shielded(work())
     return await get_state(node.id)
-
-
-async def job_resumed(node_id: str, job_id: str) -> None:
-    """Drops a job from the list of stopped jobs once it runs again."""
-    async with _locks.setdefault(node_id, asyncio.Lock()):
-        state = await get_state(node_id)
-        if state.active:
-            return  # started meanwhile, so the job was stopped again
-        left = [j for j in state.stopped_jobs if j.id != job_id]
-        if len(left) != len(state.stopped_jobs):
-            state.stopped_jobs = left
-            await _save(state)
 
 
 async def dismiss(node_id: str) -> Optional[GamingState]:
