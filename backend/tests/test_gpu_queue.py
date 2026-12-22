@@ -350,6 +350,64 @@ def test_restart_of_homeorch_while_starting_a_job(client, machine, run_gpu_queue
     assert client.get(f"/api/jobs/{job['id']}").json()["status"] == status
 
 
+@pytest.mark.parametrize("started", [True, False])
+def test_connection_lost_while_starting_a_job(client, machine, run_gpu_queue, started):
+    job = add_job(client)
+    name = f"homeorch-job-{job['id']}"
+
+    def lose_connection(_):
+        if started:
+            machine.running[name] = 6.0
+        return ex.CommandResult(ex.NO_ANSWER, "", "Remote command failed: connection lost")
+
+    machine.executor.rules.insert(0, (r"^docker run", lose_connection))
+    run_gpu_queue()
+    [(_, status, note)] = queue(client)
+    assert status == "pending" and "connection lost" in note
+    machine.executor.rules.pop(0)
+    if started:
+        machine.finish(job["id"])
+    machine.executor.rules.insert(0, (r"^docker inspect --format '\{\{", ex.CommandResult(ex.NO_ANSWER, "", "timed out")))
+    machine.executor.commands.clear()
+    run_gpu_queue()  # the node doesn't say whether the container is there
+    machine.executor.rules.pop(0)
+    assert queue(client)[0][1] == "pending"
+    run_gpu_queue()
+    assert any(c.startswith("docker run") for c in machine.executor.commands) is not started
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == ("succeeded" if started else "running")
+
+
+@pytest.mark.parametrize("change", ["cancel", "delete"])
+@pytest.mark.parametrize("container", [True, False])
+def test_job_cancelled_or_deleted_while_an_interrupted_start_is_checked(client, machine, run_gpu_queue, change, container):
+    job = add_job(client)
+    name = f"homeorch-job-{job['id']}"
+
+    async def leave_pending():
+        saved = await db.get_job(job["id"])
+        saved.status = "pending"
+        await db.save_job(saved)
+
+    async def change_job():
+        if change == "delete":
+            return await db.delete_job(job["id"])
+        saved = await db.get_job(job["id"])
+        saved.status = "cancelled"
+        await db.save_job(saved)
+
+    def inspect(_):
+        asyncio.run(change_job())
+        return ex.CommandResult(0, json.dumps({"Status": "running", "StartedAt": "x"}), "") if container else FAILED
+
+    asyncio.run(leave_pending())
+    machine.executor.rules.insert(0, (r"^docker inspect --format '\{\{", inspect))
+    machine.executor.commands.clear()
+    run_gpu_queue()
+    saved = asyncio.run(db.get_job(job["id"]))
+    assert saved is None if change == "delete" else saved.status == "cancelled"
+    assert not any(c.startswith("docker run") for c in machine.executor.commands)
+
+
 def test_training_that_finished_during_a_restart_keeps_its_result(client, machine, train, run_gpu_queue):
     run = train(when="now")
 

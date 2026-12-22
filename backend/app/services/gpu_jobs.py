@@ -5,6 +5,7 @@ Works the same for ML Studio runs and AI Lab jobs. Which job starts when is deci
 ``gpu_queue.py``; Gaming mode (``gaming.py``) uses this to put back what it stops.
 """
 import asyncio
+from contextlib import suppress
 from typing import Optional
 
 from app import database as db
@@ -51,9 +52,17 @@ def _container(node: Node, job_id: str) -> Job:
                container_name=job_service.container_name_for(job_id))
 
 
-async def settle_interrupted_start(node: Node, job: Job, run: Optional[MLRun]) -> None:
-    """For a job that was being started when HomeOrch stopped: follows its container, or queues it again without one."""
-    state = await asyncio.to_thread(job_service.refresh_job_status, node, job.model_copy())
+async def settle_interrupted_start(node: Node, job_id: str) -> None:
+    """For a job whose start was cut short, by a restart of HomeOrch or a lost connection:
+    follows its container, or queues it again without one."""
+    if not (job := await db.get_job(job_id)):
+        return
+    state = await asyncio.to_thread(job_service.refresh_job_status, node, job.model_copy(update={"started_at": None}))
+    if state.status == "pending" and not state.started_at:
+        return  # the node didn't answer, so its container may well be there
+    job, run = await db.get_job(job_id), await db.get_ml("ml_runs", job_id)
+    if not job or job.status != "pending":
+        return  # cancelled or deleted while the node answered
     if state.status in ("unknown", "pending"):
         await enqueue(job, run, vram_gb=job.queue.vram_gb, front=True)
         return
@@ -80,20 +89,20 @@ async def launch(node: Node, job_id: str, held) -> None:
             await asyncio.to_thread(ml_service.launch_from_folder, node, job, run)
         else:
             await asyncio.to_thread(job_service.launch_job, node, job)
-    except ex.ExecutorError as exc:  # the node went away; the job itself may be fine
-        error, status = str(exc), "queued"
+    except ex.ExecutorError as exc:  # the node went away, perhaps after the container started: the next tick looks
+        error, status = str(exc), "pending"
     except Exception as exc:  # noqa: BLE001
         error, status = str(exc), "failed"
 
     # It may have been changed, cancelled or deleted while the image was pulled.
     job, run = await db.get_job(job_id), await db.get_ml("ml_runs", job_id)
     if not job or job.status == "cancelled":
-        if not error:
+        with suppress(ex.ExecutorError):
             await asyncio.to_thread(job_service.remove_job_container, node, _container(node, job_id))
         return
     if error:
         job.status = status
-        if status == "queued":
+        if status == "pending":
             job.queue.problem = f"Couldn't start it: {error}"
         else:
             job.error, job.finished_at = error, db.now_iso()
