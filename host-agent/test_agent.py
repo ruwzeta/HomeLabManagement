@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -270,6 +271,18 @@ def test_gpu_readings(api, monkeypatch):
     assert data["gpus"][0] == {"index": 0, "name": "NVIDIA GeForce RTX 4070", "utilization_percent": 97.0,
                                "memory_used_mb": 9100.0, "memory_total_mb": 12282.0, "temperature_c": 71.0, "power_w": 180.52}
     assert data["gpus"][1]["utilization_percent"] is None and data["gpus"][1]["memory_total_mb"] == 8192
+
+
+def test_keep_awake(api, monkeypatch):
+    monkeypatch.setattr(agent, "IS_WINDOWS", False)
+    assert api("POST", "/awake") == (200, {"supported": False})
+    assert api("POST", "/awake", token=None)[0] == 401
+    import ctypes
+    calls = []
+    kernel32 = types.SimpleNamespace(SetThreadExecutionState=lambda flags: calls.append(flags) or 0x80000000)
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=kernel32), raising=False)
+    monkeypatch.setattr(agent, "IS_WINDOWS", True)
+    assert agent.keep_awake() == {"supported": True} and calls == [1]
 
 
 def test_gpu_missing_driver_is_explained(monkeypatch):

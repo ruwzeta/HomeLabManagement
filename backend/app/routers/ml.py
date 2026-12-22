@@ -2,7 +2,7 @@ import asyncio
 import mimetypes
 import re
 import uuid
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse, Response, StreamingResponse
@@ -14,8 +14,7 @@ from app.database import (
 from app.models import (
     Job, MLArtifact, MLDataset, MLDatasetCreate, MLPlan, MLPlanCheck, MLPlanCreate, MLRun, MLRunCreate, Node,
 )
-from app.services import executor as ex
-from app.services import gaming
+from app.services import gpu_jobs
 from app.services import jobs as job_service
 from app.services import ml as ml_service
 from app.services.docker_ops import DockerError
@@ -132,27 +131,9 @@ async def check_saved_plan(plan_id: str):
 # ---------------------------------------------------------------------------
 
 async def _refresh(run: MLRun) -> MLRun:
-    if run.status in FINAL and run.result_loaded:
-        return run
     node = next((n for n in await get_all_nodes() if n.id == run.node_id), None)
     job = await get_job(run.job_id)
-    if not node or not job:
-        return run
-    before_job = job.model_dump()
-    job = await asyncio.to_thread(job_service.refresh_job_status, node, job)
-    if job.model_dump() != before_job:
-        await save_job(job)
-    if job.status == "pending" and run.status == "pending":
-        return run
-    before = run.model_dump()
-    try:
-        progress, final = await asyncio.to_thread(ml_service.read_reports, node, run)
-    except ex.ExecutorError:
-        return run  # node offline: keep the last known state
-    run = ml_service.apply_reports(run, job, progress, final)
-    if run.model_dump() != before:
-        await save_ml("ml_runs", run)
-    return run
+    return await gpu_jobs.refresh_run(node, run, job) if node and job else run
 
 
 @router.get("/runs", response_model=List[MLRun])
@@ -165,7 +146,8 @@ async def get_runs(plan_id: Optional[str] = None, refresh: bool = Query(default=
 
 @router.post("/runs", response_model=MLRun)
 async def create_run(payload: MLRunCreate):
-    """Starts a train / val / test / predict / export container for a plan on a node."""
+    """Starts a train / val / test / predict / export container for a plan on a node.
+    On an NVIDIA GPU it waits in that node's queue, and training waits for the overnight hours by default."""
     plan: MLPlan = await _require("ml_plans", payload.plan_id, "Plan")
     dataset_id = payload.dataset_id or plan.dataset_id
     dataset = await get_ml("ml_datasets", dataset_id) if dataset_id else None
@@ -183,7 +165,8 @@ async def create_run(payload: MLRunCreate):
 
     run_id = uuid.uuid4().hex[:10]
     data = payload.model_dump()
-    data.update(node_id=node.id, dataset_id=dataset_id)
+    data.update(node_id=node.id, dataset_id=dataset_id,
+                when=payload.when or ("overnight" if payload.kind == "train" else "now"))
     run = MLRun(
         id=run_id, job_id=run_id, created_at=now_iso(), framework=plan.framework, task=plan.task,
         name=ml_service.default_name(plan, payload.kind, payload.sahi.enabled), output_dir="", **data,
@@ -192,17 +175,33 @@ async def create_run(payload: MLRunCreate):
         job, cfg = ml_service.build_run(run, plan, dataset, node, weights_run)
     except ml_service.MLError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if job.gpus:
-        await gaming.require_gpu_free_for_jobs(node)
     run.epochs = cfg["params"]["epochs"] if run.kind == "train" else None
-    return await _launch(node, job, run, cfg)
+    if not gpu_jobs.uses_queue(node, job):
+        return await _start(node, job, run, lambda: ml_service.launch(node, job, run, cfg))
+    try:
+        await asyncio.to_thread(ml_service.write_files, node, run, cfg)
+    except ml_service.MLError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await gpu_jobs.enqueue(job, run, vram_gb=_vram_need(plan, run, cfg["params"]))
+    return run
 
 
-async def _launch(node: Node, job: Job, run: MLRun, cfg: dict) -> MLRun:
+def _vram_need(plan: MLPlan, run: MLRun, params: dict) -> Optional[float]:
+    if run.kind == "train" and params["batch"] == -1:
+        return None  # it sizes the batch to the memory it finds, so it gets a card that is as free as possible
+    try:
+        check = check_plan(plan.model_copy(update={"params": type(plan.params)(**params)}), None, [])
+    except ValueError:  # the run overrides a setting with something the estimate can't use
+        return None
+    return check.est_train_vram_gb if run.kind == "train" else check.est_infer_vram_gb
+
+
+async def _start(node: Node, job: Job, run: MLRun, start: Callable[[], None]) -> MLRun:
+    """Starts a run that doesn't wait in a GPU queue."""
     await save_job(job)
     await save_ml("ml_runs", run)
     try:
-        await asyncio.to_thread(ml_service.launch, node, job, run, cfg)
+        await asyncio.to_thread(start)
         job.status = run.status = "running"
         job.started_at = now_iso()
     except Exception as e:
@@ -211,15 +210,13 @@ async def _launch(node: Node, job: Job, run: MLRun, cfg: dict) -> MLRun:
         run.result_loaded = True
     await save_job(job)
     await save_ml("ml_runs", run)
-    if job.status == "running" and await gaming.stop_if_gaming(node, job):
-        return await _require("ml_runs", run.id, "Run")
     return run
 
 
 @router.post("/runs/{run_id}/resume", response_model=MLRun)
 async def resume_run(run_id: str):
     """Continues a stopped training run from its last finished epoch, with the settings it started with."""
-    # A second request (the Gaming mode banner and ML Studio both have the button) waits, then finds it running.
+    # A second request waits, then finds it queued or running.
     async with _resume_locks.setdefault(run_id, asyncio.Lock()):
         return await _resume(run_id)
 
@@ -232,19 +229,15 @@ async def _resume(run_id: str) -> MLRun:
     if not job:
         raise HTTPException(status_code=409, detail="This run's job record was removed, so it can't be resumed. Start a new training run instead.")
     node = await require_node(run.node_id)
-    if job.gpus:
-        await gaming.require_gpu_free_for_jobs(node)
-    try:
-        cfg = await asyncio.to_thread(ml_service.prepare_resume, node, run, job)
-    except ml_service.MLError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+    if not await asyncio.to_thread(ml_service.has_saved_epoch, node, run):
+        raise HTTPException(status_code=409, detail="There is no saved epoch to resume from. Start a new training run instead.")
+    if gpu_jobs.uses_queue(node, job):
+        await gpu_jobs.enqueue(job, run, vram_gb=job.queue.vram_gb if job.queue else None)
+        return run
     job.status = run.status = "pending"
     job.error = run.error = job.exit_code = job.started_at = job.finished_at = run.finished_at = None
     run.summary, run.result_loaded = "", False
-    run = await _launch(node, job, run, cfg)
-    if run.status == "running":
-        await gaming.job_resumed(node.id, run.job_id)
-    return run
+    return await _start(node, job, run, lambda: ml_service.launch_from_folder(node, job, run))
 
 
 @router.get("/runs/{run_id}", response_model=MLRun)
@@ -272,19 +265,23 @@ async def get_run_logs(run_id: str, tail: int = Query(default=500, ge=1, le=2000
 @router.post("/runs/{run_id}/cancel", response_model=MLRun)
 async def cancel_run(run_id: str):
     run: MLRun = await _require("ml_runs", run_id, "Run")
-    if run.status in ("pending", "running", "unknown"):
+    if run.status in ("queued", "pending", "running", "unknown"):
         node = await require_node(run.node_id)
         job = await get_job(run.job_id)
+        waiting = job is not None and job.status == "queued"
         if job:
-            await asyncio.to_thread(job_service.cancel_job, node, job)
+            if not waiting:
+                await asyncio.to_thread(job_service.cancel_job, node, job)
             job.status = "cancelled"
             job.finished_at = now_iso()
             await save_job(job)
-        await asyncio.to_thread(ml_service.update_progress, node, run)
+        if not waiting:
+            await asyncio.to_thread(ml_service.update_progress, node, run)
         run.status = "cancelled"
         run.finished_at = now_iso()
         run.result_loaded = True
         await save_ml("ml_runs", run)
+        gpu_jobs.wake.set()
     return run
 
 

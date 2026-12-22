@@ -71,6 +71,16 @@ def forget_gpu_failure() -> None:
     _gpu_failed = None
 
 
+def keep_awake() -> None:
+    """Restarts the host's countdown to sleep. Best effort: an older agent or a non-Windows host ignores it."""
+    headers = {"Authorization": f"Bearer {settings.host_agent_token}"} if settings.host_agent_token else {}
+    try:
+        with httpx.Client(base_url=settings.host_agent_url, headers=headers, transport=transport, timeout=3.0) as client:
+            client.post("/awake")
+    except httpx.HTTPError:
+        pass
+
+
 def read_gpus(timeout: float = 6.0) -> Tuple[List[GpuMetrics], Optional[str]]:
     """The host's NVIDIA GPUs and, when there are none to report, why. Blocking; never raises."""
     global _gpu_failed

@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import tempfile
@@ -32,6 +33,8 @@ class FakeExecutor(ex.Executor):
         for pattern, result in self.rules:
             if re.search(pattern, command):
                 return result(command) if callable(result) else result
+        if command.startswith("cat ") and command[4:] in self.files:
+            return ex.CommandResult(0, self.files[command[4:]], "")
         return ex.CommandResult(0, "", "")
 
     def run(self, command, timeout=None):
@@ -60,6 +63,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "api_token", None)
     monkeypatch.setattr(settings, "seed_demo", False)
     monkeypatch.setattr(settings, "register_local_node", True)
+    monkeypatch.setattr(settings, "gpu_queue", False)  # tests look at the queue themselves, with run_gpu_queue
     return tmp_path
 
 
@@ -86,3 +90,16 @@ def fake_executor(monkeypatch):
         monkeypatch.setattr(ex, "get_executor", lambda node, timeout=None: fake)
         return fake
     return install
+
+
+@pytest.fixture
+def run_gpu_queue(monkeypatch):
+    """Has the GPU queue look at every node once, at a local time such as "23:30"."""
+    from datetime import datetime
+    from app.services import gaming, gpu_queue
+    monkeypatch.setattr(gaming, "SETTLE_SECONDS", 0)
+    gpu_queue._no_room.clear()
+
+    def run(at: str = "12:00", endpoints=()) -> None:
+        asyncio.run(gpu_queue.tick(list(endpoints), datetime.fromisoformat(f"2026-12-22T{at}:00")))
+    return run

@@ -61,14 +61,14 @@ def build_run_command(job: Job, node: Node) -> str:
 def launch_job(node: Node, job: Job) -> str:
     command = build_run_command(job, node)
     with ex.get_executor(node) as executor:
-        result = executor.run(command, timeout=600)  # may pull a large image first
+        result = executor.run(command, timeout=3600)  # may pull a large image first
     if not result.ok:
         raise DockerError((result.stderr or result.stdout).strip()[-2000:] or "docker run failed")
     return result.stdout.strip()[:12]
 
 
 def refresh_job_status(node: Node, job: Job) -> Job:
-    if job.status in ("succeeded", "failed", "cancelled"):
+    if job.status in ("queued", "succeeded", "failed", "cancelled"):
         return job
     try:
         with ex.get_executor(node, timeout=5) as executor:

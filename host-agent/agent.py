@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, urlparse
 
 import psutil
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 AGENT_DIR = Path(__file__).resolve().parent
 STATE_PATH = Path(os.environ.get("HOMEORCH_AGENT_STATE", AGENT_DIR / "state.json"))
 LOG_DIR = Path(os.environ.get("HOMEORCH_AGENT_LOGS", AGENT_DIR / "logs"))
@@ -506,6 +506,15 @@ def parse_gpus(output: str) -> List[Dict[str, Any]]:
     return gpus
 
 
+def keep_awake() -> Dict[str, Any]:
+    """Restarts Windows' countdown to sleep. HomeOrch calls this every half minute while GPU jobs wait or run."""
+    if not IS_WINDOWS:
+        return {"supported": False}
+    import ctypes
+    ES_SYSTEM_REQUIRED = 0x00000001  # the system only; the screen may still turn off
+    return {"supported": bool(ctypes.windll.kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED))}
+
+
 def read_gpus() -> Dict[str, Any]:
     exe = find_nvidia_smi()
     if not exe:
@@ -670,6 +679,9 @@ class Handler(BaseHTTPRequestHandler):
         st = self.state
         if parts == ["gpu"] and method == "GET":
             return read_gpus()
+
+        if parts == ["awake"] and method == "POST":
+            return keep_awake()
 
         if parts == ["servers"] and method == "GET":
             include_all = query.get("all", "0").lower() in ("1", "true", "yes")

@@ -172,7 +172,7 @@ def test_sahi_needs_an_ultralytics_detector():
 # API
 # ---------------------------------------------------------------------------
 
-def test_dataset_inspect_plan_and_run_lifecycle(demo_client, fake_executor):
+def test_dataset_inspect_plan_and_run_lifecycle(demo_client, fake_executor, run_gpu_queue):
     state = {"Status": "running", "ExitCode": 0, "StartedAt": "2026-10-21T10:00:00Z", "FinishedAt": ""}
     reports = {"progress": "", "result": ""}
     png = b"\x89PNG\r\n\x1a\nfake"
@@ -198,7 +198,8 @@ def test_dataset_inspect_plan_and_run_lifecycle(demo_client, fake_executor):
     assert check["ok"] and check["recommended_node_id"] == "node-popos"
 
     run = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "train"}).json()
-    assert run["status"] == "running", run
+    assert run["status"] == "queued" and run["when"] == "overnight", run
+    run_gpu_queue("23:30")
     assert run["node_id"] == "node-popos" and run["device_used"] == "cuda:0"
     assert run["output_dir"] == f"/home/homelab/homelab/ml/runs/{run['id']}"
     docker_run = next(c for c in fake.commands if c.startswith("docker run -d"))
@@ -244,7 +245,7 @@ def test_dataset_inspect_plan_and_run_lifecycle(demo_client, fake_executor):
 
     # A val run with the trained weights, then clean up with the files.
     val = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "val", "weights": f"run:{run['id']}"}).json()
-    assert val["status"] == "running"
+    assert val["status"] == "queued" and val["when"] == "now"
     val_cfg = json.loads(fake.files[f"{val['output_dir']}/config.json"])
     assert val_cfg["model"] == f"/ml/runs/{run['id']}/weights/best.pt"
 
@@ -269,29 +270,29 @@ def test_run_that_dies_without_a_result_is_failed(demo_client, fake_executor):
     assert failed["status"] == "failed" and "137" in failed["error"]
 
 
-def test_stopped_training_is_resumed_in_place(demo_client, fake_executor):
+def test_stopped_training_is_resumed_in_place(demo_client, fake_executor, run_gpu_queue):
     state = {"Status": "running", "ExitCode": 0, "StartedAt": "x", "FinishedAt": ""}
     reports = {"progress": json.dumps({"epoch": 7, "epochs": 50, "history": [{"epoch": 7}]}), "result": ""}
-    saved = {"config": "", "epoch": True}
+    saved = {"epoch": False}
     fake = fake_executor([
         (r"^docker run -d", CommandResult(0, "abc\n", "")),
         (r"^docker inspect", lambda cmd: CommandResult(0, json.dumps(state), "")),
         (r"^cat .*progress\.json", lambda cmd: CommandResult(0, f"{reports['progress']}\n\x1e\n{reports['result']}", "")),
-        (r"^cat .*config\.json", lambda cmd: CommandResult(0, saved["config"], "")),
         (r"^test -f .*resume\.pt", lambda cmd: CommandResult(0 if saved["epoch"] else 1, "", "")),
     ])
     ds = demo_client.post("/api/ml/datasets", json={"name": "b", "node_id": "node-popos", "path": "/mnt/b"}).json()
     plan = demo_client.post("/api/ml/plans", json={"name": "p", "dataset_id": ds["id"]}).json()
     run = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "train"}).json()
     url = f"/api/ml/runs/{run['id']}"
+    run_gpu_queue("23:30")
+    config = json.loads(fake.files[f"{run['output_dir']}/config.json"])
+    assert config["resume"] is False
     assert demo_client.post(f"{url}/resume").status_code == 409  # still running
 
     # Stopping keeps the progress made since ML Studio last looked.
     stopped = demo_client.post(f"{url}/cancel").json()
     assert stopped["status"] == "cancelled" and stopped["epoch"] == 7 and stopped["history"] == [{"epoch": 7}]
 
-    saved["config"] = fake.files[f"{run['output_dir']}/config.json"]
-    saved["epoch"] = False
     res = demo_client.post(f"{url}/resume")
     assert res.status_code == 409 and "no saved epoch" in res.json()["detail"]
     assert demo_client.get(url).json()["status"] == "cancelled"
@@ -301,32 +302,31 @@ def test_stopped_training_is_resumed_in_place(demo_client, fake_executor):
     demo_client.delete(f"/api/ml/plans/{plan['id']}")
     fake.commands.clear()
     resumed = demo_client.post(f"{url}/resume").json()
-    assert resumed["id"] == run["id"] and resumed["status"] == "running" and resumed["finished_at"] is None
-    before = json.loads(saved["config"])
-    assert json.loads(fake.files[f"{run['output_dir']}/config.json"]) == {**before, "resume": True}
+    assert resumed["id"] == run["id"] and resumed["status"] == "queued" and resumed["finished_at"] is None
+    run_gpu_queue("23:31")
+    assert json.loads(fake.files[f"{run['output_dir']}/config.json"]) == {**config, "resume": True}
     cleared = next(i for i, c in enumerate(fake.commands) if "docker rm -f" in c and "result.json" in c)
     assert cleared < next(i for i, c in enumerate(fake.commands) if c.startswith("docker run -d"))
     reports["progress"] = json.dumps({"epoch": 8, "epochs": 50, "history": [{"epoch": 7}, {"epoch": 8}]})
     assert demo_client.get(url).json()["epoch"] == 8
 
 
-def test_resuming_twice_at_once_starts_one_container(demo_client, fake_executor):
-    saved = {}
-
-    def slow_config(_):
+def test_resuming_twice_at_once_starts_one_container(demo_client, fake_executor, run_gpu_queue):
+    def slow_check(_):
         time.sleep(0.3)
-        return CommandResult(0, saved["config"], "")
+        return CommandResult(0, "", "")
 
-    fake = fake_executor([(r"^cat .*config\.json", slow_config)])
+    fake = fake_executor([(r"^test -f .*resume\.pt", slow_check)])
     ds = demo_client.post("/api/ml/datasets", json={"name": "b", "node_id": "node-popos", "path": "/mnt/b"}).json()
     plan = demo_client.post("/api/ml/plans", json={"name": "p", "dataset_id": ds["id"]}).json()
     run = demo_client.post("/api/ml/runs", json={"plan_id": plan["id"], "kind": "train"}).json()
     demo_client.post(f"/api/ml/runs/{run['id']}/cancel")
-    saved["config"] = fake.files[f"{run['output_dir']}/config.json"]
     fake.commands.clear()
     with ThreadPoolExecutor(2) as pool:
         codes = sorted(r.status_code for r in pool.map(lambda _: demo_client.post(f"/api/ml/runs/{run['id']}/resume"), range(2)))
     assert codes == [200, 409]
+    run_gpu_queue("23:30")
+    run_gpu_queue("23:31")
     assert sum(c.startswith("docker run -d") for c in fake.commands) == 1
 
 
