@@ -208,6 +208,8 @@ def run_ultralytics(cfg, out, reporter):
             data, data_dict = prepare_data_yaml(cfg, out)
 
     if kind == "train":
+        unpublished = []  # set once Ultralytics has written last.pt for the current epoch
+
         def on_epoch_end(trainer):
             if trainer.epoch + 1 > trainer.epochs:
                 return  # the final validation of best.pt fires this hook once more
@@ -215,9 +217,13 @@ def run_ultralytics(cfg, out, reporter):
             metrics.update(clean_metrics(trainer.metrics))
             metrics.update(clean_metrics({f"lr/pg{i}": x["lr"] for i, x in enumerate(trainer.optimizer.param_groups)}))
             reporter.progress(trainer.epoch + 1, trainer.epochs, metrics)
+            # Only after the report: an epoch in resume.pt isn't trained again, so its metrics must be on disk.
+            if unpublished:
+                unpublished.clear()
+                keep_for_resume(out, lambda tmp: shutil.copyfile(trainer.last, tmp))
 
         model.add_callback("on_fit_epoch_end", on_epoch_end)
-        model.add_callback("on_model_save", lambda trainer: keep_for_resume(out, lambda tmp: shutil.copyfile(trainer.last, tmp)))
+        model.add_callback("on_model_save", lambda trainer: unpublished.append(True))
         train_args = {k: v for k, v in params.items() if k not in ("val_fraction", "test_fraction", "extra")}
         train_args.update(params.get("extra", {}))
         train_args.update(imgsz=imgsz, data=data, device=device, project=str(out), name="train", exist_ok=True,
