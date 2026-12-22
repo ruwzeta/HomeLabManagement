@@ -167,9 +167,9 @@ def build_run(run: MLRun, plan: MLPlan, dataset: Optional[MLDataset], node: Node
     return job, cfg
 
 
-def launch(node: Node, job: Job, cfg: dict) -> None:
-    rdir = run_dir(node, cfg["run_id"])
-    root = ml_root(node)
+def launch(node: Node, job: Job, run: MLRun, cfg: dict) -> None:
+    rdir = run.output_dir  # a resumed run stays where it started, even if the node's deploy dir changed
+    root = posixpath.dirname(posixpath.dirname(rdir))
     with ex.get_executor(node) as executor:
         result = executor.run(f"mkdir -p {shlex.quote(rdir)} {shlex.quote(root + '/models')} "
                               f"{shlex.quote(root + '/.ultralytics')}")
@@ -178,6 +178,21 @@ def launch(node: Node, job: Job, cfg: dict) -> None:
         executor.write_file(f"{rdir}/runner.py", RUNNER_SCRIPT)
         executor.write_file(f"{rdir}/config.json", json.dumps(cfg, indent=1))
     job_service.launch_job(node, job)
+
+
+def prepare_resume(node: Node, run: MLRun, job: Job) -> dict:
+    """Clears what the stopped container left behind and returns the config that continues its training."""
+    rdir = shlex.quote(run.output_dir)
+    with ex.get_executor(node) as executor:
+        config = _load_json(executor.run(f"cat {rdir}/config.json").stdout)
+        saved = executor.run(f"test -f {rdir}/resume.pt || test -f {rdir}/train/weights/last.pt")
+        if not config or not saved.ok:
+            raise MLError("There is no saved epoch to resume from. Start a new training run instead.")
+        # The old result would otherwise be read as this one's.
+        result = executor.run(f"docker rm -f {shlex.quote(job.container_name)} >/dev/null 2>&1; rm -f {rdir}/result.json")
+        if not result.ok:
+            raise MLError(f"Can't clear the old result on {node.name}: {(result.stderr or result.stdout).strip()}")
+    return {**config, "run_id": run.id, "resume": True}
 
 
 def _load_json(text: str) -> Optional[dict]:
@@ -196,11 +211,25 @@ def read_reports(node: Node, run: MLRun) -> tuple[Optional[dict], Optional[dict]
     return _load_json(progress.strip()), _load_json(final.strip())
 
 
+def _apply_progress(run: MLRun, progress: dict) -> None:
+    run.epoch = progress.get("epoch")
+    run.epochs = progress.get("epochs")
+    run.history = progress.get("history", [])[-1000:]
+
+
+def update_progress(node: Node, run: MLRun) -> None:
+    """Brings a run's epoch and history up to date; leaves them alone if the node can't be reached."""
+    try:
+        progress, _ = read_reports(node, run)
+    except ex.ExecutorError:
+        return
+    if progress:
+        _apply_progress(run, progress)
+
+
 def apply_reports(run: MLRun, job: Job, progress: Optional[dict], final: Optional[dict]) -> MLRun:
     if progress:
-        run.epoch = progress.get("epoch")
-        run.epochs = progress.get("epochs")
-        run.history = progress.get("history", [])[-1000:]
+        _apply_progress(run, progress)
         if not final:
             run.metrics = {k: v for k, v in (progress.get("metrics") or {}).items() if isinstance(v, (int, float))}
     if final:

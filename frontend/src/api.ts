@@ -268,6 +268,7 @@ export const api = {
   getMLRun: (id: string) => json<MLRun>(`/ml/runs/${enc(id)}`),
   createMLRun: (r: MLRunInput) => json<MLRun>('/ml/runs', { method: 'POST', body: JSON.stringify(r) }),
   cancelMLRun: (id: string) => json<MLRun>(`/ml/runs/${enc(id)}/cancel`, { method: 'POST' }),
+  resumeMLRun: (id: string) => json<MLRun>(`/ml/runs/${enc(id)}/resume`, { method: 'POST' }),
   deleteMLRun: async (id: string, deleteFiles: boolean) => {
     await apiFetch(`/ml/runs/${enc(id)}?delete_files=${deleteFiles}`, { method: 'DELETE' });
   },

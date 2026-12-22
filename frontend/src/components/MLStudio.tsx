@@ -3,6 +3,7 @@ import {
   Network,
   Database,
   ListChecks,
+  Loader2,
   Play,
   Square,
   Trash2,
@@ -1551,6 +1552,9 @@ const LogsModal: React.FC<{ run: MLRun; onClose: () => void }> = ({ run, onClose
   );
 };
 
+/** The run saved at least one finished epoch before it stopped. */
+const canResume = (r: MLRun) => r.kind === 'train' && (r.status === 'cancelled' || r.status === 'failed') && !!r.epoch;
+
 const RunsTable: React.FC<{
   runs: MLRun[];
   nodes: Node[];
@@ -1560,6 +1564,18 @@ const RunsTable: React.FC<{
   onOpen: (run: MLRun) => void;
   onLogs: (run: MLRun) => void;
 }> = ({ runs, nodes, plans, reload, onError, onOpen, onLogs }) => {
+  const [resuming, setResuming] = useState<string | null>(null);
+  const resume = async (run: MLRun) => {
+    setResuming(run.id);
+    try {
+      const started = await api.resumeMLRun(run.id);
+      if (started.status === 'failed') onError(started.error || 'The run failed to start');
+    } catch (err: any) {
+      onError(err.message);
+    }
+    await reload();
+    setResuming(null);
+  };
   const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name || id;
   const planName = (id: string) => plans.find((p) => p.id === id)?.name;
   return (
@@ -1598,6 +1614,11 @@ const RunsTable: React.FC<{
                 <td className="px-4 py-2.5">{nodeName(r.node_id)}</td>
                 <td className="px-4 py-2.5">
                   <span className={`text-[10px] px-2 py-0.5 rounded-full border font-mono uppercase ${statusCls[r.status]}`}>{r.status}</span>
+                  {canResume(r) && (
+                    <div className="text-[10px] text-gray-500 mt-1">
+                      stopped after epoch {r.epoch}/{r.epochs}
+                    </div>
+                  )}
                   {r.kind === 'train' && r.status === 'running' && r.epochs && (
                     <div className="mt-1.5 w-28">
                       <div className="h-1.5 rounded-full bg-dark-700 overflow-hidden">
@@ -1638,6 +1659,17 @@ const RunsTable: React.FC<{
                         title="Cancel"
                       >
                         <Square className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {canResume(r) && (
+                      <button
+                        onClick={() => resume(r)}
+                        disabled={resuming === r.id}
+                        className="p-1.5 text-emerald-400 hover:bg-emerald-950/40 rounded disabled:opacity-50"
+                        title={`Resume from epoch ${r.epoch}`}
+                        aria-label={`Resume ${r.name}`}
+                      >
+                        {resuming === r.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
                       </button>
                     )}
                     <button

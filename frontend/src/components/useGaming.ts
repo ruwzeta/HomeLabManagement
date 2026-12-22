@@ -7,6 +7,9 @@ const POLL_MS = 15000;
 export const jobProgress = (job: GamingJob) =>
   job.training && job.epochs ? `epoch ${job.epoch ?? 0} of ${job.epochs}` : null;
 
+/** Training continues after its last finished epoch; other jobs start over. */
+export const canResume = (job: GamingJob) => job.training && !!job.epoch;
+
 export interface Gaming {
   nodes: GamingNode[];
   /** Node an action is running for. */
@@ -20,6 +23,8 @@ export interface Gaming {
   cancelStart: () => void;
   end: (nodeId: string) => Promise<void>;
   dismiss: (nodeId: string) => Promise<void>;
+  /** Continues a training job that Gaming mode stopped. */
+  resume: (nodeId: string, jobId: string) => Promise<void>;
   clearError: () => void;
 }
 
@@ -56,6 +61,19 @@ export function useGaming(enabled: boolean): Gaming {
     }
   };
 
+  const resume = async (nodeId: string, jobId: string) => {
+    setBusy(nodeId);
+    setError(null);
+    try {
+      const run = await api.resumeMLRun(jobId);
+      if (run.status === 'failed') setError(run.error || 'The training failed to start');
+    } catch (err: any) {
+      setError(err.message || 'Could not resume the training');
+    }
+    await refresh();
+    setBusy(null);
+  };
+
   const requestStart = async (node: GamingNode) => {
     setBusy(node.node_id);
     setError(null);
@@ -89,6 +107,7 @@ export function useGaming(enabled: boolean): Gaming {
     cancelStart: () => setConfirming(null),
     end: (nodeId) => act(nodeId, 'end'),
     dismiss: (nodeId) => act(nodeId, 'dismiss'),
+    resume,
     clearError: () => setError(null),
   };
 }

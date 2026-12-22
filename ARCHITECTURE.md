@@ -102,7 +102,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/deploy` | `preview`, `execute/{node}/stream`, `stop/{node}/stream`, `history`, `export-all` |
 | `/api/jobs` | Launch, list (status refreshed), logs / follow, cancel, delete |
 | `/api/updates` | Overview, `check-all`, per node `check`, `policy`, `prepare`, `apply`, `reboot`; `runs/{id}/stream` tails a background run; `history` |
-| `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `artifacts`, `files/{path}`) |
+| `/api/ml` | `datasets` (+ `inspect`), `plans` (+ `check`, also for unsaved drafts), `runs` (+ `logs`, `cancel`, `resume`, `artifacts`, `files/{path}`) |
 | `/api/llm` | Endpoints (deployed + registered `external`), models, loaded models, pull (streamed), load / unload (llama.cpp), delete |
 | `/api/insights` | `summary`, per node `metrics` and `containers` history (`?range=` 1h, 24h, 7d or 30d), `alerts`, `alert-settings` |
 | `/api/backups` | Overview (jobs with next run / overdue, targets, running runs); `targets` (+ `password`, `snapshots`, `check`, `restore`); `jobs` (+ `run`); `runs` (+ `stream`, `cancel`); `homeorch.db` download |
@@ -128,6 +128,7 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - **Plan check** (`ml_planner.py`) works without torch: it propagates shapes through a custom network, counts parameters, reads YOLO sizes from the Ultralytics model tables, estimates training and inference memory, and ranks nodes (NVIDIA VRAM fit, CPU cores, online, and that the dataset lives there).
 - **Runs** are jobs. HomeOrch writes `runner.py` (`homeorch_ml_runner.py`) and `config.json` into `<deploy_dir>/ml/runs/<id>/` and starts `ultralytics/ultralytics:latest` (NVIDIA, with `--gpus`) or `:latest-cpu`. Mounts: `<deploy_dir>/ml` at `/ml` (base weights cache in `/ml/models`), the dataset read-only at `/data`, a prediction source at `/source`. The runner rewrites `data.yaml` paths to the mount.
 - **Reporting**: the runner rewrites `progress.json` every epoch and writes `result.json` once (status, metrics, per-class rows, summary). HomeOrch reads both over SSH when runs are listed; a container that exits without a result is marked failed with its exit code.
+- **Resuming**: training keeps `resume.pt` (weights, optimizer and schedule of the last finished epoch), replaced in one step so a power cut can't leave half a file, and deleted once training finishes. `POST /api/ml/runs/{id}/resume` continues a cancelled or failed training run in the same folder with its saved `config.json` and job, so later edits to the plan don't affect it. Runs without `resume.pt` fall back to Ultralytics' `last.pt`.
 - **SAHI** is pip-installed into the container on first use. Predict runs `get_sliced_prediction` per image and saves visuals; val / test with SAHI matches sliced predictions to the YOLO labels and computes mAP with Ultralytics' `ap_per_class`.
 - **Custom networks** are `nn.Sequential` models trained on class folders or CSV (inputs and regression targets are standardised; the scaling is stored in the checkpoint) and export to ONNX or TorchScript.
 - AMD and Intel GPUs run on the CPU image for now.
