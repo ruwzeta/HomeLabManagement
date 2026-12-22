@@ -14,12 +14,13 @@ from app.models import (
     ContainerInfo,
     ContainerStats,
     DiscoveredFacts,
+    GpuContainer,
     GpuMetrics,
     HostMetrics,
     Node,
     SSHTestResult,
 )
-from app.services import executor as ex
+from app.services import executor as ex, host_agent
 
 CONTAINER_REF_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 CONTAINER_ACTIONS = {"start", "stop", "restart", "pause", "unpause", "kill"}
@@ -192,7 +193,30 @@ def parse_discovery(output: str, prefer_docker_info: bool = False) -> Discovered
 def discover_facts(node: Node) -> DiscoveredFacts:
     with ex.get_executor(node) as executor:
         result = executor.run(_discovery_script(node))
-    return parse_discovery(result.stdout, prefer_docker_info=node.connection_type == "local")
+    facts = parse_discovery(result.stdout, prefer_docker_info=node.connection_type == "local")
+    if node.connection_type == "local" and not facts.gpu_vram_gb:
+        gpus, _ = host_agent.read_gpus()
+        if gpus:
+            apply_host_gpus(facts, gpus)
+    return facts
+
+
+def apply_host_gpus(target: DiscoveredFacts | Node, gpus: List[GpuMetrics]) -> None:
+    """Records GPUs the host agent reported on the machine HomeOrch runs on."""
+    vram = [g.memory_total_mb for g in gpus if g.memory_total_mb]
+    target.gpu_vendor = "nvidia"
+    target.gpu_count = len(gpus)
+    target.gpu_info = gpus[0].name + (f" x{len(gpus)}" if len(gpus) > 1 else "")
+    target.gpu_vram_gb = round(min(vram) / 1024, 1) if vram else 0.0
+    if isinstance(target, Node):
+        target.has_gpu = True
+
+
+def fill_host_gpus(node: Node, metrics: HostMetrics) -> HostMetrics:
+    """nvidia-smi can't run in HomeOrch's container, so ask the host agent for this machine's GPUs."""
+    if metrics.reachable and not metrics.gpus and node.connection_type == "local" and node.gpu_vendor == "nvidia":
+        metrics.gpus, metrics.gpu_error = host_agent.read_gpus()
+    return metrics
 
 
 def apply_facts(node: Node, facts: DiscoveredFacts) -> Node:
@@ -319,7 +343,7 @@ def host_metrics(node: Node) -> HostMetrics:
             result = executor.run(_metrics_script(node), timeout=15)
     except ex.ExecutorError as e:
         return HostMetrics(node_id=node.id, reachable=False, error=str(e))
-    return parse_metrics(node.id, result.stdout)
+    return fill_host_gpus(node, parse_metrics(node.id, result.stdout))
 
 
 # ---------------------------------------------------------------------------
@@ -354,6 +378,41 @@ def list_containers(node: Node, include_stopped: bool = True) -> List[ContainerI
         ))
     containers.sort(key=lambda c: (c.state != "running", c.name))
     return containers
+
+
+_GPU_INSPECT = ('{"name":{{json .Name}},"image":{{json .Config.Image}},"runtime":{{json .HostConfig.Runtime}},'
+                '"requests":{{json .HostConfig.DeviceRequests}},"env":{{json .Config.Env}},'
+                '"labels":{{json .Config.Labels}}}')
+
+
+def _uses_nvidia(row: Dict[str, Any]) -> bool:
+    for request in row.get("requests") or []:
+        capabilities = [c for group in request.get("Capabilities") or [] for c in group]
+        if request.get("Driver") == "nvidia" or "gpu" in capabilities:
+            return True
+    # The nvidia runtime can be a node's default, so also look at what the container asks it for.
+    if row.get("runtime") == "nvidia":
+        env = dict(e.split("=", 1) for e in row.get("env") or [] if "=" in e)
+        return env.get("NVIDIA_VISIBLE_DEVICES", "void") not in ("", "void", "none")
+    return False
+
+
+def list_gpu_containers(node: Node) -> List[GpuContainer]:
+    """Running containers that were given an NVIDIA GPU."""
+    command = f"docker ps -q | xargs -r docker inspect --format {shlex.quote(_GPU_INSPECT)}"
+    with ex.get_executor(node) as executor:
+        result = executor.run(command, timeout=30)
+    rows = _parse_json_lines(result.stdout)
+    if not rows:
+        _require_ok(result, "docker inspect")  # one container vanishing mid-listing is not an error
+    found = []
+    for row in rows:
+        if _uses_nvidia(row):
+            labels = row.get("labels") or {}
+            found.append(GpuContainer(name=str(row.get("name", "")).lstrip("/"), image=str(row.get("image", "")),
+                                      job_id=labels.get("homeorch.job"),
+                                      service=labels.get("com.docker.compose.service")))
+    return sorted(found, key=lambda c: c.name)
 
 
 def container_action(node: Node, ref: str, action: str) -> str:

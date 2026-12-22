@@ -11,6 +11,9 @@ import type {
   ContainerStats,
   DiscoveredFacts,
   HostMetrics,
+  GamingNode,
+  GamingState,
+  GpuNode,
   DeploymentLog,
   Job,
   JobCreate,
@@ -181,6 +184,12 @@ export const api = {
     json<{ node: Node; facts: DiscoveredFacts }>(`/nodes/${enc(id)}/discover`, { method: 'POST' }),
   getNodeMetrics: (id: string) => json<HostMetrics>(`/nodes/${enc(id)}/metrics`),
   getFleetMetrics: () => json<HostMetrics[]>('/fleet/metrics'),
+
+  // GPUs & Gaming mode
+  getGpus: (retry = false) => json<GpuNode[]>(`/gpu${retry ? '?retry=true' : ''}`),
+  getGaming: () => json<GamingNode[]>('/gpu/gaming'),
+  gamingAction: (nodeId: string, action: 'start' | 'end' | 'dismiss') =>
+    json<GamingState>(`/gpu/${enc(nodeId)}/gaming/${action}`, { method: 'POST' }),
 
   // Containers
   getContainers: (id: string, all = true) =>

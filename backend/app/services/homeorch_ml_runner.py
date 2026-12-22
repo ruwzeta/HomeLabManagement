@@ -20,6 +20,7 @@ import math
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -854,7 +855,20 @@ def csv_features(path, features, norm):
 
 # ---------------------------------------------------------------------------
 
+def stop_on_sigterm():
+    """Turns `docker stop` into a KeyboardInterrupt, so a stopped run still writes its result."""
+    main_pid = os.getpid()
+
+    def handler(signum, frame):
+        if os.getpid() != main_pid:  # data loader workers inherit the handler
+            os._exit(143)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, handler)
+
+
 def main(config_path):
+    stop_on_sigterm()
     cfg = json.loads(Path(config_path).read_text())
     out = Path(cfg["output_dir"])
     out.mkdir(parents=True, exist_ok=True)
@@ -868,7 +882,7 @@ def main(config_path):
             metrics, summary, per_class = run_pytorch(cfg, out, reporter)
     except KeyboardInterrupt:
         reporter.finish("cancelled", summary="Cancelled")
-        raise
+        return 143
     except BaseException as e:  # noqa: BLE001 - always leave a result behind
         traceback.print_exc()
         reporter.finish("failed", error=f"{type(e).__name__}: {e}"[-2000:], summary="Failed")

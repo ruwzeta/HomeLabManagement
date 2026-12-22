@@ -168,7 +168,14 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - **Uploads** stream the request body to `.<name>.homeorch-part` next to the target and rename it into place when complete, keeping an existing file's mode (and owner, as root). Downloads are always `attachment` with `nosniff`; folders are zipped on the fly (deflate level 1, zip64, links skipped, unreadable files listed in `_HOMEORCH_ERRORS.txt`). Previews return at most 512 KB as JSON text.
 - **Transfers** run in a worker thread with their own connections (the source and destination may be the same node, or root and user on one node). A scan lists every item first for totals, then folders are created and files copied in 1 MB chunks through HomeOrch to a `.homeorch-part` file, which is renamed into place (mode and mtime kept where both sides are POSIX). Links are recreated between POSIX nodes and skipped otherwise. A move within one node is a rename when possible; otherwise the copy runs and sources are deleted only if every part of them copied. Transfers live in memory (last 30) and stop if HomeOrch restarts.
 
-## 13. Technology
+## 13. GPU and Gaming mode
+
+- **Readings**: remote nodes run `nvidia-smi` over SSH in the metrics script. HomeOrch's own container gets no GPU, so for the `local` node `docker_ops.fill_host_gpus` asks the host agent (`GET /gpu`), which runs the host's `nvidia-smi`. A failed request isn't repeated for a minute. The first good answer also records the GPU on the node.
+- **What uses the GPU**: running containers with an NVIDIA device request (or the `nvidia` runtime and `NVIDIA_VISIBLE_DEVICES`), split into jobs (`homeorch.job` label) and services, plus models loaded in LLM servers on that node. Processes outside Docker aren't listed: under Windows, `nvidia-smi` can't attribute memory to them.
+- **Gaming mode** (`services/gaming.py`, one `gaming:<node id>` document in `app_settings`): `start` saves the state first, so new GPU jobs get a 409, then stops GPU containers with 10 seconds' grace and unloads models from servers it didn't stop. The list of containers is saved before the first stop, so `end` can start them again after a restart of HomeOrch. A start that a restart cut short is marked `attention` at the next startup, which offers a retry. A job whose `docker run` was still pulling its image is stopped as soon as it launches.
+- **Clean stops**: jobs run with `docker run --init`, because a program running as PID 1 ignores SIGTERM unless it handles it. The ML runner turns SIGTERM into a cancelled result.
+
+## 14. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.

@@ -118,7 +118,7 @@ def sample_node(node: Node) -> NodeSample:
                 containers = parse_container_section(executor.run(_CONTAINER_SCRIPT, timeout=30).stdout)
             except ex.ExecutorError as e:
                 logger.info("Container stats failed on %s: %s", node.name, e)
-            return NodeSample(metrics, containers)
+            return NodeSample(docker_ops.fill_host_gpus(node, metrics), containers)
     except ex.ExecutorError as e:
         return NodeSample(HostMetrics(node_id=node.id, reachable=False, error=str(e)))
 

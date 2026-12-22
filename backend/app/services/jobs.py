@@ -29,7 +29,8 @@ def _host_path(node: Node, path: str) -> str:
 
 
 def build_run_command(job: Job, node: Node) -> str:
-    args = ["docker", "run", "-d", "--name", job.container_name, "--label", f"homeorch.job={job.id}",
+    # --init: as PID 1 most programs ignore the stop signal, so every stop would take the full timeout.
+    args = ["docker", "run", "-d", "--init", "--name", job.container_name, "--label", f"homeorch.job={job.id}",
             "--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=3"]
     if job.gpus:
         if node.gpu_vendor in ("intel", "amd"):
@@ -99,9 +100,9 @@ def refresh_job_status(node: Node, job: Job) -> Job:
     return job
 
 
-def cancel_job(node: Node, job: Job) -> None:
+def cancel_job(node: Node, job: Job, grace: int = 30) -> None:
     with ex.get_executor(node) as executor:
-        result = executor.run(f"docker stop -t 30 {shlex.quote(job.container_name)}", timeout=60)
+        result = executor.run(f"docker stop -t {int(grace)} {shlex.quote(job.container_name)}", timeout=grace + 30)
     if not result.ok and "No such container" not in result.stderr:
         raise DockerError(result.stderr.strip() or "docker stop failed")
 

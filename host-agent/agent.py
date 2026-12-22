@@ -15,6 +15,7 @@ there: anything listening on a TCP port, grouped by the process tree that owns i
   POST   /profiles                  create            PUT /profiles/<id>   update
   DELETE /profiles/<id>             delete            POST /profiles/<id>/start | /stop
   GET    /profiles/<id>/logs
+  GET    /gpu                       NVIDIA GPU load, memory and temperature (nvidia-smi)
 
 Every request except /health needs "Authorization: Bearer <HOMEORCH_API_TOKEN>".
 Binds to 127.0.0.1 by default; Docker Desktop containers reach it at host.docker.internal.
@@ -30,6 +31,7 @@ import platform
 import re
 import secrets
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -43,7 +45,7 @@ from urllib.parse import parse_qs, urlparse
 
 import psutil
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 AGENT_DIR = Path(__file__).resolve().parent
 STATE_PATH = Path(os.environ.get("HOMEORCH_AGENT_STATE", AGENT_DIR / "state.json"))
 LOG_DIR = Path(os.environ.get("HOMEORCH_AGENT_LOGS", AGENT_DIR / "logs"))
@@ -468,6 +470,60 @@ def list_servers(state: State, include_all: bool, agent_port: int) -> List[Dict[
 
 
 # --------------------------------------------------------------------------------------
+# GPU
+# --------------------------------------------------------------------------------------
+
+GPU_FIELDS = ("index", "name", "utilization.gpu", "memory.used", "memory.total", "temperature.gpu", "power.draw")
+
+
+def find_nvidia_smi() -> Optional[str]:
+    found = shutil.which("nvidia-smi")
+    if found or not IS_WINDOWS:
+        return found
+    for root, tail in ((os.environ.get("SystemRoot"), r"System32\nvidia-smi.exe"),
+                       (os.environ.get("ProgramFiles"), r"NVIDIA Corporation\NVSMI\nvidia-smi.exe")):
+        if root and (Path(root) / tail).is_file():
+            return str(Path(root) / tail)
+    return None
+
+
+def _number(text: str) -> Optional[float]:
+    try:
+        return float(text)
+    except ValueError:
+        return None  # "[N/A]" and friends
+
+
+def parse_gpus(output: str) -> List[Dict[str, Any]]:
+    gpus = []
+    for line in output.splitlines():
+        cols = [c.strip() for c in line.split(",")]
+        if len(cols) != len(GPU_FIELDS) or not cols[0].isdigit():
+            continue
+        gpus.append({"index": int(cols[0]), "name": cols[1], "utilization_percent": _number(cols[2]),
+                     "memory_used_mb": _number(cols[3]), "memory_total_mb": _number(cols[4]),
+                     "temperature_c": _number(cols[5]), "power_w": _number(cols[6])})
+    return gpus
+
+
+def read_gpus() -> Dict[str, Any]:
+    exe = find_nvidia_smi()
+    if not exe:
+        return {"gpus": [], "error": "nvidia-smi was not found on this machine. Is the NVIDIA driver installed?"}
+    # The agent runs without a console, so Windows would otherwise flash one on every reading.
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WINDOWS else {}
+    try:
+        res = subprocess.run([exe, f"--query-gpu={','.join(GPU_FIELDS)}", "--format=csv,noheader,nounits"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, **flags)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"gpus": [], "error": f"nvidia-smi failed: {e}"}
+    gpus = parse_gpus(res.stdout)
+    if gpus:
+        return {"gpus": gpus, "error": None}
+    return {"gpus": [], "error": (res.stderr or res.stdout).strip()[:300] or "nvidia-smi listed no GPUs"}
+
+
+# --------------------------------------------------------------------------------------
 # HTTP API
 # --------------------------------------------------------------------------------------
 
@@ -612,6 +668,9 @@ class Handler(BaseHTTPRequestHandler):
     # --- routes ---
     def route(self, method: str, parts: List[str], query: Dict[str, str]):
         st = self.state
+        if parts == ["gpu"] and method == "GET":
+            return read_gpus()
+
         if parts == ["servers"] and method == "GET":
             include_all = query.get("all", "0").lower() in ("1", "true", "yes")
             return {"servers": list_servers(st, include_all, self.agent_port), "hostname": socket.gethostname()}

@@ -19,6 +19,9 @@ import { DataHealth } from './components/DataHealth';
 import { Logs } from './components/Logs';
 import { Docs } from './components/Docs';
 import { Files } from './components/Files';
+import { Gpu } from './components/Gpu';
+import { GamingBar } from './components/GamingBar';
+import { useGaming } from './components/useGaming';
 import { TokenPrompt } from './components/TokenPrompt';
 import {
   Node,
@@ -31,7 +34,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -51,6 +54,8 @@ export function App() {
   const [backupProblems, setBackupProblems] = useState(0);
   const [dataProblems, setDataProblems] = useState(0);
   const [logsTarget, setLogsTarget] = useState<{ nodeId: string; container: string; key: number } | null>(null);
+
+  const gaming = useGaming(!needsToken && !isLoading);
 
   useEffect(() => {
     const onAuthRequired = () => setNeedsToken(true);
@@ -251,6 +256,8 @@ export function App() {
             </div>
           )}
 
+          <GamingBar gaming={gaming} onOpenGpu={() => setActiveTab('gpu')} />
+
           {activeTab === 'topology' && (
             <TopologyView
               nodes={nodes}
@@ -291,6 +298,8 @@ export function App() {
           )}
 
           {activeTab === 'containers' && <ContainerManager nodes={nodes} initialNodeId={containersNodeId} />}
+
+          {activeTab === 'gpu' && <Gpu gaming={gaming} />}
 
           {activeTab === 'devservers' && <DevServers />}
 

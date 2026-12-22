@@ -246,6 +246,57 @@ export interface HostMetrics {
   uptime_seconds?: number | null;
   containers_running?: number | null;
   gpus: GpuMetrics[];
+  gpu_error?: string | null;
+}
+
+export interface GpuContainer {
+  name: string;
+  image: string;
+  service?: string | null;
+}
+
+export interface GamingJob {
+  id: string;
+  name: string;
+  training: boolean;
+  epoch?: number | null;
+  epochs?: number | null;
+}
+
+export interface GamingState {
+  node_id: string;
+  phase: 'off' | 'freeing' | 'ready' | 'attention';
+  started_at?: string | null;
+  stopped_jobs: GamingJob[];
+  stopped_containers: string[];
+  unloaded_models: string[];
+  free_mb?: number | null;
+  total_mb?: number | null;
+  problems: string[];
+}
+
+export interface GamingNode {
+  node_id: string;
+  node_name: string;
+  gaming: GamingState;
+}
+
+export interface LoadedModel {
+  service_id: string;
+  service_name: string;
+  name: string;
+  vram_mb?: number | null;
+  can_unload: boolean;
+}
+
+export interface GpuNode extends GamingNode {
+  reachable: boolean;
+  error?: string | null;
+  gpus: GpuMetrics[];
+  gpu_error?: string | null;
+  jobs: GamingJob[];
+  containers: GpuContainer[];
+  models: LoadedModel[];
 }
 
 export interface DeploymentLog {

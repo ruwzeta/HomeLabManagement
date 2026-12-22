@@ -15,6 +15,7 @@ from app.models import (
     MLArtifact, MLDataset, MLDatasetCreate, MLPlan, MLPlanCheck, MLPlanCreate, MLRun, MLRunCreate,
 )
 from app.services import executor as ex
+from app.services import gaming
 from app.services import jobs as job_service
 from app.services import ml as ml_service
 from app.services.docker_ops import DockerError
@@ -190,6 +191,8 @@ async def create_run(payload: MLRunCreate):
         job, cfg = ml_service.build_run(run, plan, dataset, node, weights_run)
     except ml_service.MLError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if job.gpus:
+        await gaming.require_gpu_free_for_jobs(node)
     run.epochs = cfg["params"]["epochs"] if run.kind == "train" else None
     await save_job(job)
     await save_ml("ml_runs", run)
@@ -202,7 +205,10 @@ async def create_run(payload: MLRunCreate):
         job.error = run.error = str(e)
         run.result_loaded = True
     await save_job(job)
-    return await save_ml("ml_runs", run)
+    await save_ml("ml_runs", run)
+    if job.status == "running" and await gaming.stop_if_gaming(node, job):
+        return await _require("ml_runs", run_id, "Run")
+    return run
 
 
 @router.get("/runs/{run_id}", response_model=MLRun)
