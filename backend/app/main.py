@@ -38,7 +38,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 async def lifespan(app: FastAPI):
     await init_db()
     await gaming.recover_interrupted()
-    await gpu_queue.recover()
     if API_TOKEN_GENERATED:
         logging.getLogger("homeorch").warning(
             "No HOMEORCH_API_TOKEN set, so HomeOrch generated one and saved it in %s. "

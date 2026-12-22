@@ -88,8 +88,8 @@ async def _memory(node: Node, job: Job) -> Tuple[Optional[float], Optional[float
     if job.gpus and job.gpus.startswith("device="):
         wanted = {int(i) for i in job.gpus[len("device="):].split(",")}
         cards = [c for c in cards if c.index in wanted]
-    elif job.queue and job.queue.training:
-        cards = cards[:1]  # "all" makes every card visible, but training uses the first
+    elif job.queue and job.queue.cards:
+        cards = cards[:job.queue.cards]  # "all" makes every card visible, but a run may use only the first
     known = [(c.memory_total_mb - c.memory_used_mb, c.memory_total_mb) for c in cards
              if c.memory_total_mb is not None and c.memory_used_mb is not None]
     return min(known) if known else (None, None)
@@ -185,8 +185,8 @@ async def run_node(node: Node, endpoints: List[LLMEndpoint], now: datetime) -> N
         overnight = is_overnight(cfg, now)
         for job in await _active_jobs(node.id):  # read again: one may have been cancelled while the node answered
             run = await db.get_ml("ml_runs", job.id)
-            if job.id in running and job.status == "queued":
-                await gpu_jobs.mark_running(job, run)  # HomeOrch restarted just as it was starting
+            if job.status == "pending":  # starts are followed under this lock, so a restart cut this one short
+                await gpu_jobs.settle_interrupted_start(node, job, run)
             elif job.id not in running:
                 await (gpu_jobs.refresh_run(node, run, job) if run else gpu_jobs.refresh_job(node, job))
             elif job.when == "overnight" and job.queue.training and not overnight:
@@ -204,14 +204,6 @@ async def run_node(node: Node, endpoints: List[LLMEndpoint], now: datetime) -> N
                 await gpu_jobs.launch(node, job.id, lambda: _held(node))
                 return
         await _restart_services(node)
-
-
-async def recover() -> None:
-    """At startup: a job that was being launched when HomeOrch stopped goes back to waiting."""
-    for job in await db.list_jobs():
-        if job.queue and job.status == "pending":
-            run = await db.get_ml("ml_runs", job.id)
-            await gpu_jobs.enqueue(job, run, vram_gb=job.queue.vram_gb, front=True)
 
 
 async def tick(endpoints: List[LLMEndpoint], now: Optional[datetime] = None) -> None:
