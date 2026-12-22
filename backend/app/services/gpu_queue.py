@@ -195,10 +195,9 @@ async def run_node(node: Node, endpoints: List[LLMEndpoint], now: datetime) -> N
                     running.discard(job.id)
                 except (DockerError, ex.ExecutorError) as exc:
                     logger.warning("Couldn't pause %s: %s", job.name, exc)
-        if running:
+        waiting = await _active_jobs(node.id)
+        if running or any(j.status != "queued" for j in waiting):  # a start that isn't settled yet may still use the card
             return
-
-        waiting = [j for j in await db.list_jobs(node.id) if j.status == "queued" and j.queue]
         for job in sorted((j for j in waiting if j.when == "now" or overnight), key=_order):
             if await _make_room(node, job, [c.name for c in containers], cfg, endpoints):
                 await gpu_jobs.launch(node, job.id, lambda: _held(node))

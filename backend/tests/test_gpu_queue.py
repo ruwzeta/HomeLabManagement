@@ -365,13 +365,15 @@ def test_connection_lost_while_starting_a_job(client, machine, run_gpu_queue, st
     [(_, status, note)] = queue(client)
     assert status == "pending" and "connection lost" in note
     machine.executor.rules.pop(0)
+    waiting = add_job(client, "Next")
     if started:
         machine.finish(job["id"])
     machine.executor.rules.insert(0, (r"^docker inspect --format '\{\{", ex.CommandResult(ex.NO_ANSWER, "", "timed out")))
     machine.executor.commands.clear()
     run_gpu_queue()  # the node doesn't say whether the container is there
     machine.executor.rules.pop(0)
-    assert queue(client)[0][1] == "pending"
+    assert queue(client)[0][1] == "pending" and machine.jobs == []  # so the next job waits too
+    client.post(f"/api/jobs/{waiting['id']}/cancel")
     run_gpu_queue()
     assert any(c.startswith("docker run") for c in machine.executor.commands) is not started
     assert client.get(f"/api/jobs/{job['id']}").json()["status"] == ("succeeded" if started else "running")
