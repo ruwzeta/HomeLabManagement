@@ -83,6 +83,21 @@ def demo_client(fresh_db, monkeypatch):
 
 
 @pytest.fixture
+def demo_client_without_history(fresh_db, monkeypatch):
+    """The demo fleet and its placements, but none of the synthetic Insights history."""
+    from app.services import datahealth_demo
+
+    async def no_history() -> None:
+        pass
+
+    monkeypatch.setattr(datahealth_demo, "seed", no_history)
+    monkeypatch.setattr(settings, "seed_demo", True)
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
 def fake_executor(monkeypatch):
     """Returns a factory: fake_executor(rules) installs and returns a FakeExecutor."""
     def install(rules: Optional[list] = None) -> FakeExecutor:

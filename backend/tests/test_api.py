@@ -71,8 +71,8 @@ def test_planner_validation(demo_client):
     assert len(val["node_usage"]) == 4
 
 
-def test_auto_optimize_and_apply(demo_client):
-    result = demo_client.post("/api/planner/auto-optimize?live=false").json()
+def test_auto_optimize_and_apply(demo_client_without_history):
+    result = demo_client_without_history.post("/api/planner/auto-optimize?live=false").json()
     recs = result["recommendations"]
     by_service = {r["service_id"]: r for r in recs}
     assert by_service["ollama"]["recommended_node_id"] == "node-popos"
@@ -80,11 +80,11 @@ def test_auto_optimize_and_apply(demo_client):
     assert by_service["ollama"]["factors"]
     assert len(result["nodes"]) == 4
     assert any("No Insights metrics" in n for n in result["notes"])
-    res = demo_client.post("/api/planner/apply-recommendations", json=recs)
+    res = demo_client_without_history.post("/api/planner/apply-recommendations", json=recs)
     assert res.status_code == 200
 
 
-def test_auto_optimize_keeps_what_already_runs(demo_client, fake_executor):
+def test_auto_optimize_keeps_what_already_runs(demo_client_without_history, fake_executor):
     from app.services import executor as ex
     ps = (
         '{"ID":"abc","Names":"ollama","Image":"ollama/ollama:latest","State":"running","Status":"Up 2 days",'
@@ -94,7 +94,7 @@ def test_auto_optimize_keeps_what_already_runs(demo_client, fake_executor):
         '"Ports":"0.0.0.0:3080->3000/tcp","Labels":""}\n'
     )
     fake_executor([(r"docker ps", ex.CommandResult(0, ps, ""))])
-    result = demo_client.post("/api/planner/auto-optimize").json()
+    result = demo_client_without_history.post("/api/planner/auto-optimize").json()
     by_service = {r["service_id"]: r for r in result["recommendations"]}
     # The fake answers for every node, so ollama runs "everywhere": kept once, duplicates flagged.
     ollama = by_service["ollama"]
@@ -102,6 +102,27 @@ def test_auto_optimize_keeps_what_already_runs(demo_client, fake_executor):
     assert any("second copy" in w for w in ollama["warnings"])
     assert all(n["source"] == "live" for n in result["nodes"])
     assert all(11434 in n["ports_in_use"] for n in result["nodes"])
+
+
+def test_auto_optimize_uses_demo_history(demo_client, fake_executor):
+    from app.services import executor as ex
+
+    # Without a live listing, the latest metrics sample says what runs where.
+    result = demo_client.post("/api/planner/auto-optimize?live=false").json()
+    ollama = {r["service_id"]: r for r in result["recommendations"]}["ollama"]
+    assert (ollama["action"], ollama["recommended_node_id"]) == ("keep", "node-popos")
+    assert all(n["source"] == "metrics" for n in result["nodes"])
+    assert not any("No Insights metrics" in n for n in result["notes"])
+
+    # A live listing replaces those containers and adds ports, but the numbers still come from metrics.
+    ps = ('{"ID":"abc","Names":"adguard","Image":"adguard/adguardhome","State":"running","Status":"Up",'
+          '"Ports":"0.0.0.0:3080->3000/tcp","Labels":""}\n')
+    fake_executor([(r"docker ps", ex.CommandResult(0, ps, ""))])
+    result = demo_client.post("/api/planner/auto-optimize").json()
+    ollama = {r["service_id"]: r for r in result["recommendations"]}["ollama"]
+    assert ollama["action"] == "place"
+    assert all(n["source"] == "metrics" for n in result["nodes"])
+    assert all(3080 in n["ports_in_use"] for n in result["nodes"])
 
 
 def test_deploy_preview(demo_client):
