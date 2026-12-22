@@ -170,7 +170,8 @@ def test_disk_and_restart_loop_alerts(client, fake_executor, notifications):
     asyncio.run(insights.tick(t))
     state["containers"] = {"restarts": 5}
     asyncio.run(insights.tick(t + 60))
-    kinds = {a["kind"]: a for a in client.get("/api/insights/alerts").json()}
+    # The fake answers for "This host" too, so pick this node's alerts.
+    kinds = {a["kind"]: a for a in client.get("/api/insights/alerts").json() if a["node_id"] == node["id"]}
     assert set(kinds) == {"disk", "restarts"}
     assert "95%" in kinds["disk"]["title"]
     assert kinds["restarts"]["key"] == f"restarts:{node['id']}:jellyfin"

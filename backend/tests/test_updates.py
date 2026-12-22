@@ -1,10 +1,11 @@
 import asyncio
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app import database as db
 from app.models import UpdatePolicy
 from app.services import os_updates as osu
 from app.services import update_scheduler
@@ -263,7 +264,17 @@ def test_last_window_start():
         datetime(2026, 10, 18, 3, 0, tzinfo=tz)
 
 
-def test_scheduler_installs_in_window_and_checks_otherwise(client, fake_executor):
+@pytest.fixture
+def tick_at(monkeypatch):
+    """Runs one scheduler tick with every stored timestamp taken from the same simulated time."""
+    def run(now: datetime) -> None:
+        with monkeypatch.context() as m:
+            m.setattr(db, "now_iso", lambda: now.isoformat(timespec="seconds"))
+            asyncio.run(update_scheduler.tick(now))
+    return run
+
+
+def test_scheduler_installs_in_window_and_checks_otherwise(client, fake_executor, tick_at):
     node = add_node(client)
     client.put(f"/api/updates/nodes/{node['id']}/policy",
                json={"mode": "install", "window_days": ["sun"], "window_start": "03:00"})
@@ -274,16 +285,17 @@ def test_scheduler_installs_in_window_and_checks_otherwise(client, fake_executor
         (r"reboot-required", CommandResult(1, "", "")),
     ])
     in_window = datetime(2026, 10, 25, 3, 10, tzinfo=timezone.utc)
-    asyncio.run(update_scheduler.tick(in_window))
+    tick_at(in_window)
     assert any("homeorch-update apply" in c for c in fake.commands)
     state = client.get(f"/api/updates/nodes/{node['id']}").json()
-    assert state["last_scheduled_apply"]
+    assert state["last_scheduled_apply"] == state["last_check"] == in_window.isoformat()
 
     # Same window again: nothing new is installed, but the nightly check runs once a day.
     fake.commands.clear()
-    asyncio.run(update_scheduler.tick(in_window))
-    assert not any("homeorch-update apply" in c for c in fake.commands)
-    asyncio.run(update_scheduler.tick(datetime(2026, 10, 27, 3, 10, tzinfo=timezone.utc)))
+    tick_at(in_window)
+    tick_at(in_window + update_scheduler.CHECK_EVERY - timedelta(minutes=1))
+    assert not fake.commands
+    tick_at(in_window + update_scheduler.CHECK_EVERY)
     assert any("apt list --upgradable" in c for c in fake.commands)
     assert not any("homeorch-update apply" in c for c in fake.commands)
 
