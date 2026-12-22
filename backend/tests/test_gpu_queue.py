@@ -4,10 +4,8 @@ import re
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from app import database as db
-from app.main import app
 from app.models import LLMEndpoint, Node
 from app.services import docker_ops, executor as ex, gpu_jobs, gpu_queue, host_agent, llm
 
@@ -331,8 +329,8 @@ def test_a_failed_start_is_reported_and_the_next_job_runs(client, machine, run_g
     assert machine.jobs == [good["id"]]
 
 
-@pytest.mark.parametrize("container_started", [True, False])
-def test_restart_of_homeorch_while_starting_a_job(client, machine, run_gpu_queue, container_started):
+@pytest.mark.parametrize("container,status", [("running", "running"), ("finished", "succeeded"), (None, "running")])
+def test_restart_of_homeorch_while_starting_a_job(client, machine, run_gpu_queue, container, status):
     job = add_job(client)
 
     async def leave_pending():
@@ -341,15 +339,109 @@ def test_restart_of_homeorch_while_starting_a_job(client, machine, run_gpu_queue
         await db.save_job(saved)
 
     asyncio.run(leave_pending())
-    if container_started:
+    if container:
         machine.running[f"homeorch-job-{job['id']}"] = 6.0
+    if container == "finished":
+        machine.finish(job["id"])
     machine.executor.commands.clear()
-    with TestClient(app):
-        pass
     run_gpu_queue()
-    assert machine.jobs == [job["id"]]
-    assert any(c.startswith("docker run") for c in machine.executor.commands) is not container_started
-    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == "running"
+    run_gpu_queue()
+    assert any(c.startswith("docker run") for c in machine.executor.commands) is (container is None)
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == status
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_connection_lost_while_starting_a_job(client, machine, run_gpu_queue, started):
+    job = add_job(client)
+    name = f"homeorch-job-{job['id']}"
+
+    def lose_connection(_):
+        if started:
+            machine.running[name] = 6.0
+        return ex.CommandResult(ex.NO_ANSWER, "", "Remote command failed: connection lost")
+
+    machine.executor.rules.insert(0, (r"^docker run", lose_connection))
+    run_gpu_queue()
+    [(_, status, note)] = queue(client)
+    assert status == "pending" and "connection lost" in note
+    machine.executor.rules.pop(0)
+    waiting = add_job(client, "Next")
+    if started:
+        machine.finish(job["id"])
+    machine.executor.rules.insert(0, (r"^docker inspect --format '\{\{", ex.CommandResult(ex.NO_ANSWER, "", "timed out")))
+    machine.executor.commands.clear()
+    run_gpu_queue()  # the node doesn't say whether the container is there
+    machine.executor.rules.pop(0)
+    assert queue(client)[0][1] == "pending" and machine.jobs == []  # so the next job waits too
+    client.post(f"/api/jobs/{waiting['id']}/cancel")
+    run_gpu_queue()
+    assert any(c.startswith("docker run") for c in machine.executor.commands) is not started
+    assert client.get(f"/api/jobs/{job['id']}").json()["status"] == ("succeeded" if started else "running")
+
+
+@pytest.mark.parametrize("change", ["cancel", "delete"])
+@pytest.mark.parametrize("container", [True, False])
+def test_job_cancelled_or_deleted_while_an_interrupted_start_is_checked(client, machine, run_gpu_queue, change, container):
+    job = add_job(client)
+    name = f"homeorch-job-{job['id']}"
+
+    async def leave_pending():
+        saved = await db.get_job(job["id"])
+        saved.status = "pending"
+        await db.save_job(saved)
+
+    async def change_job():
+        if change == "delete":
+            return await db.delete_job(job["id"])
+        saved = await db.get_job(job["id"])
+        saved.status = "cancelled"
+        await db.save_job(saved)
+
+    def inspect(_):
+        asyncio.run(change_job())
+        return ex.CommandResult(0, json.dumps({"Status": "running", "StartedAt": "x"}), "") if container else FAILED
+
+    asyncio.run(leave_pending())
+    machine.executor.rules.insert(0, (r"^docker inspect --format '\{\{", inspect))
+    machine.executor.commands.clear()
+    run_gpu_queue()
+    saved = asyncio.run(db.get_job(job["id"]))
+    assert saved is None if change == "delete" else saved.status == "cancelled"
+    assert not any(c.startswith("docker run") for c in machine.executor.commands)
+
+
+def test_training_that_finished_during_a_restart_keeps_its_result(client, machine, train, run_gpu_queue):
+    run = train(when="now")
+
+    async def leave_pending():
+        saved = await db.get_job(run["id"])
+        saved.status = "pending"
+        await db.save_job(saved)
+
+    asyncio.run(leave_pending())
+    machine.running[f"homeorch-job-{run['id']}"] = 6.0
+    machine.finish(run["id"])
+    machine.executor.rules.insert(0, (r"^cat .*progress\.json", ex.CommandResult(0, '\n\x1e\n{"status": "succeeded", "summary": "done"}', "")))
+    run_gpu_queue()
+    assert client.get(f"/api/ml/runs/{run['id']}").json()["summary"] == "done" and machine.jobs == []
+
+
+@pytest.mark.parametrize("device,stops", [("all", True), ("auto", False)])
+def test_every_card_a_training_run_uses_is_checked(client, machine, train, run_gpu_queue, device, stops):
+    asyncio.run(db.save_node(Node(id=NODE, name="PC", hostname="10.0.0.9", connection_type="ssh", has_gpu=True,
+                                  gpu_vendor="nvidia", gpu_vram_gb=12, gpu_count=2, deploy_dir="/srv")))
+
+    def two_cards(_):  # the service sits on the second one
+        used = 11000 if "ollama" in machine.running else 500
+        rows = f"0, RTX, 5, 500, 12288, 50, 90\n1, RTX, 5, {used}, 12288, 50, 90"
+        return ex.CommandResult(0, f"{docker_ops._SECTION}\n" * 6 + rows, "")
+
+    machine.executor.rules.insert(0, (r"nvidia-smi", two_cards))
+    machine.running = {"ollama": 10.0}
+    low_priority(client, "ollama")
+    run = train(when="now", device=device)
+    run_gpu_queue()
+    assert machine.jobs == [run["id"]] and ("ollama" not in machine.running) is stops
 
 
 def test_a_status_check_does_not_undo_a_pause(client, machine, run_gpu_queue):

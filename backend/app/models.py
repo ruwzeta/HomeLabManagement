@@ -418,6 +418,7 @@ class QueueEntry(BaseModel):
     training: bool = False  # goes first, and can be paused and continued
     vram_gb: Optional[float] = None  # estimated need; None when it can't be known
     front: bool = False  # it was running already
+    cards: Optional[int] = None  # how many of the visible cards it uses, from the first; None for all
     problem: Optional[str] = None  # why it couldn't start the last time it was tried
 
 

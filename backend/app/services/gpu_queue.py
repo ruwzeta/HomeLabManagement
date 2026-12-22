@@ -88,8 +88,8 @@ async def _memory(node: Node, job: Job) -> Tuple[Optional[float], Optional[float
     if job.gpus and job.gpus.startswith("device="):
         wanted = {int(i) for i in job.gpus[len("device="):].split(",")}
         cards = [c for c in cards if c.index in wanted]
-    elif job.queue and job.queue.training:
-        cards = cards[:1]  # "all" makes every card visible, but training uses the first
+    elif job.queue and job.queue.cards:
+        cards = cards[:job.queue.cards]  # "all" makes every card visible, but a run may use only the first
     known = [(c.memory_total_mb - c.memory_used_mb, c.memory_total_mb) for c in cards
              if c.memory_total_mb is not None and c.memory_used_mb is not None]
     return min(known) if known else (None, None)
@@ -97,7 +97,7 @@ async def _memory(node: Node, job: Job) -> Tuple[Optional[float], Optional[float
 
 async def _set_problem(job_id: str, problem: Optional[str]) -> None:
     job = await db.get_job(job_id)
-    if job and job.status == "queued" and job.queue and job.queue.problem != problem:
+    if job and job.status in ("queued", "pending") and job.queue and job.queue.problem != problem:
         job.queue.problem = problem
         await db.save_job(job)
 
@@ -185,8 +185,8 @@ async def run_node(node: Node, endpoints: List[LLMEndpoint], now: datetime) -> N
         overnight = is_overnight(cfg, now)
         for job in await _active_jobs(node.id):  # read again: one may have been cancelled while the node answered
             run = await db.get_ml("ml_runs", job.id)
-            if job.id in running and job.status == "queued":
-                await gpu_jobs.mark_running(job, run)  # HomeOrch restarted just as it was starting
+            if job.status == "pending":  # starts are followed under this lock, so this one was cut short
+                await gpu_jobs.settle_interrupted_start(node, job.id)
             elif job.id not in running:
                 await (gpu_jobs.refresh_run(node, run, job) if run else gpu_jobs.refresh_job(node, job))
             elif job.when == "overnight" and job.queue.training and not overnight:
@@ -195,23 +195,14 @@ async def run_node(node: Node, endpoints: List[LLMEndpoint], now: datetime) -> N
                     running.discard(job.id)
                 except (DockerError, ex.ExecutorError) as exc:
                     logger.warning("Couldn't pause %s: %s", job.name, exc)
-        if running:
+        waiting = await _active_jobs(node.id)
+        if running or any(j.status != "queued" for j in waiting):  # a start that isn't settled yet may still use the card
             return
-
-        waiting = [j for j in await db.list_jobs(node.id) if j.status == "queued" and j.queue]
         for job in sorted((j for j in waiting if j.when == "now" or overnight), key=_order):
             if await _make_room(node, job, [c.name for c in containers], cfg, endpoints):
                 await gpu_jobs.launch(node, job.id, lambda: _held(node))
                 return
         await _restart_services(node)
-
-
-async def recover() -> None:
-    """At startup: a job that was being launched when HomeOrch stopped goes back to waiting."""
-    for job in await db.list_jobs():
-        if job.queue and job.status == "pending":
-            run = await db.get_ml("ml_runs", job.id)
-            await gpu_jobs.enqueue(job, run, vram_gb=job.queue.vram_gb, front=True)
 
 
 async def tick(endpoints: List[LLMEndpoint], now: Optional[datetime] = None) -> None:
@@ -269,7 +260,7 @@ async def view(now: Optional[datetime] = None) -> QueueView:
         for job in sorted(jobs, key=lambda j: (j.status == "queued", *_order(j))):
             run = await db.get_ml("ml_runs", job.id)
             if job.status == "pending":
-                note = "Starting. The first run pulls the image, which can take several minutes"
+                note = job.queue.problem or "Starting. The first run pulls the image, which can take several minutes"
             elif job.status != "queued":
                 pauses = job.queue.training and job.when == "overnight"
                 note = f"Pauses at {spoken(cfg.end)} and continues the next night" if pauses else ""

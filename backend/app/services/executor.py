@@ -90,6 +90,7 @@ class Executor:
 
 
 EXIT_MARKER = "\x00EXIT:"
+NO_ANSWER = 124  # exit code when a command timed out or the connection was lost: it may still have run
 
 
 def parse_exit_marker(line: str) -> Optional[int]:
@@ -115,7 +116,7 @@ class LocalExecutor(Executor):
                 timeout=timeout or settings.command_timeout,
             )
         except subprocess.TimeoutExpired as e:
-            return CommandResult(124, e.stdout or "", f"Command timed out: {command}")
+            return CommandResult(NO_ANSWER, e.stdout or "", f"Command timed out: {command}")
         except OSError as e:
             raise ExecutorError(f"Local execution failed: {e}") from e
         return CommandResult(proc.returncode, proc.stdout, proc.stderr)
@@ -238,7 +239,7 @@ class SSHExecutor(Executor):
             err = stderr.read().decode(errors="replace")
             code = stdout.channel.recv_exit_status()
         except Exception as e:  # socket.timeout, SSHException...
-            return CommandResult(124, "", f"Remote command failed: {e}")
+            return CommandResult(NO_ANSWER, "", f"Remote command failed: {e}")
         return CommandResult(code, out, err)
 
     def stream(self, command: str, stop: Optional[threading.Event] = None) -> Iterator[str]:
