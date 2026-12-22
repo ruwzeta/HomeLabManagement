@@ -3,8 +3,10 @@ import json
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app import database as db
+from app.main import app
 from app.models import GpuMetrics, HostMetrics, Job, LLMEndpoint, MLRun, Node
 from app.services import docker_ops, executor as ex, gaming, host_agent, homeorch_ml_runner as runner, jobs, llm
 
@@ -186,6 +188,19 @@ def test_what_could_not_be_stopped_or_restarted_is_reported(client, agent, docke
     assert client.post(f"/api/gpu/{node_id}/gaming/dismiss").json()["problems"] == []
 
 
+def test_a_restart_while_freeing_leaves_a_way_out(client, agent, docker):
+    client.get("/api/gpu")
+    node_id = local_node(client)["id"]
+    asyncio.run(db.save_setting(f"gaming:{node_id}", json.dumps(
+        {"node_id": node_id, "phase": "freeing", "stopped_containers": ["ollama"]})))
+    with TestClient(app):  # HomeOrch starts again
+        pass
+    [node] = client.get("/api/gpu/gaming").json()
+    assert node["gaming"]["phase"] == "attention" and "restarted" in node["gaming"]["problems"][0]
+    assert client.post(f"/api/gpu/{node_id}/gaming/end").json()["phase"] == "off"
+    assert "ollama" in docker.running
+
+
 def test_job_still_launching_when_gaming_starts_is_stopped(client, agent, docker):
     client.get("/api/gpu")
     node_id = local_node(client)["id"]
@@ -210,6 +225,11 @@ def test_stopping_a_training_run_updates_the_run(client, agent, docker):
     docker.running = {"homeorch-job-abcdef1234": container("homeorch-job-abcdef1234", labels={"homeorch.job": "abcdef1234"})}
     [view] = client.get("/api/gpu").json()
     assert view["jobs"][0] == {"id": "abcdef1234", "name": "Birds", "training": True, "epoch": 3, "epochs": 50}
+    # Progress comes from the run's own report, not from the last time ML Studio was open.
+    docker.executor.rules.insert(0, (r"^cat /x/progress.json",
+                                     ex.CommandResult(0, '{"epoch": 41, "epochs": 50}\n\x1e\n', "")))
+    [view] = client.get("/api/gpu").json()
+    assert view["jobs"][0]["epoch"] == 41
     client.post(f"/api/gpu/{node_id}/gaming/start")
     saved = asyncio.run(db.get_ml("ml_runs", "abcdef1234"))
     assert saved.status == "cancelled" and saved.summary == "Stopped by Gaming mode"

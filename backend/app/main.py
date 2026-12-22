@@ -26,7 +26,7 @@ from app.services.llm import LLMError
 from app.services.media import MediaError
 from app.services.ml import MLError
 from app.services import (
-    backup_scheduler, backup_service, insights as insights_service, update_scheduler, update_service,
+    backup_scheduler, backup_service, gaming, insights as insights_service, update_scheduler, update_service,
 )
 from app.services.restic import BackupError
 from app.services.os_updates import UpdateError
@@ -37,6 +37,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    await gaming.recover_interrupted()
     if API_TOKEN_GENERATED:
         logging.getLogger("homeorch").warning(
             "No HOMEORCH_API_TOKEN set, so HomeOrch generated one and saved it in %s. "

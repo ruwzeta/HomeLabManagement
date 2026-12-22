@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from app import database as db
 from app.models import GamingJob, GamingNode, GamingState, GpuContainer, GpuNode, Job, LLMEndpoint, LoadedModel, Node
-from app.services import docker_ops, executor as ex, host_agent, jobs as job_service, llm
+from app.services import docker_ops, executor as ex, host_agent, jobs as job_service, llm, ml as ml_service
 from app.services.docker_ops import DockerError
 from app.services.llm import LLMError
 
@@ -22,6 +22,7 @@ STOP_GRACE = 10          # seconds a job or service gets to exit before it is ki
 MODEL_TIMEOUT = 5.0      # an LLM server that doesn't answer by then is treated as not running
 SETTLE_SECONDS = 1.0     # the driver releases memory shortly after a process ends
 STOPPED_BY = "Stopped by Gaming mode"
+INTERRUPTED = "HomeOrch restarted before the GPU was free. Try again, or end Gaming mode."
 HOST_ALIASES = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
 
 _locks: Dict[str, asyncio.Lock] = {}
@@ -44,6 +45,15 @@ async def get_state(node_id: str) -> GamingState:
 async def _save(state: GamingState) -> GamingState:
     await db.save_setting(_key(state.node_id), state.model_dump_json())
     return state
+
+
+async def recover_interrupted() -> None:
+    """At startup, nothing is freeing a GPU any more: offers a retry for what a restart cut short."""
+    for node in await db.get_all_nodes():
+        state = await get_state(node.id)
+        if state.phase == "freeing":
+            state.phase, state.problems = "attention", [INTERRUPTED]
+            await _save(state)
 
 
 async def require_gpu_free_for_jobs(node: Node) -> None:
@@ -70,10 +80,20 @@ async def nvidia_nodes() -> List[Node]:
 # What is using the GPU
 # ---------------------------------------------------------------------------
 
-async def _describe_job(job_id: str) -> GamingJob:
+async def _describe_job(node: Node, job_id: str) -> GamingJob:
     run = await db.get_ml("ml_runs", job_id)
     if run:
-        return GamingJob(id=job_id, name=run.name, training=run.kind == "train", epoch=run.epoch, epochs=run.epochs)
+        epoch, epochs = run.epoch, run.epochs
+        if run.kind == "train":
+            # The saved run is only as recent as the last look at ML Studio. This one is not saved:
+            # it could overwrite a run that is being stopped meanwhile.
+            try:
+                progress, _ = await asyncio.to_thread(ml_service.read_reports, node, run)
+            except ex.ExecutorError:
+                progress = None  # show the last known progress
+            if progress:
+                epoch, epochs = progress.get("epoch"), progress.get("epochs")
+        return GamingJob(id=job_id, name=run.name, training=run.kind == "train", epoch=epoch, epochs=epochs)
     job = await db.get_job(job_id)
     return GamingJob(id=job_id, name=job.name if job else f"job {job_id}")
 
@@ -120,7 +140,7 @@ async def overview(endpoints: List[LLMEndpoint]) -> List[GpuNode]:
             except (DockerError, ex.ExecutorError) as exc:
                 view.error = str(exc)
             else:
-                view.jobs = [await _describe_job(c.job_id) for c in containers if c.job_id]
+                view.jobs = [await _describe_job(node, c.job_id) for c in containers if c.job_id]
                 view.containers = [c for c in containers if not c.job_id]
         return view
     return list(await asyncio.gather(*(one(n) for n in await nvidia_nodes())))
@@ -179,7 +199,7 @@ async def _free(node: Node, state: GamingState, endpoints: List[LLMEndpoint]) ->
         containers = await asyncio.to_thread(docker_ops.list_gpu_containers, node)
     except (DockerError, ex.ExecutorError) as exc:
         problems.append(f"Can't list the GPU containers on {node.name}: {exc}")
-    jobs = [await _describe_job(c.job_id) for c in containers if c.job_id]
+    jobs = [await _describe_job(node, c.job_id) for c in containers if c.job_id]
     services = [c.name for c in containers if not c.job_id]
     # Saved before anything is stopped, so ending Gaming mode works even if HomeOrch restarts midway.
     # A repeated start adds to what the first one already stopped.
