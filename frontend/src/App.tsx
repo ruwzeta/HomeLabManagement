@@ -19,6 +19,7 @@ import { DataHealth } from './components/DataHealth';
 import { Logs } from './components/Logs';
 import { Docs } from './components/Docs';
 import { Files } from './components/Files';
+import { ServiceHub } from './components/ServiceHub';
 import { Gpu } from './components/Gpu';
 import { GamingBar } from './components/GamingBar';
 import { useGaming } from './components/useGaming';
@@ -34,7 +35,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files' | 'services';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -53,6 +54,7 @@ export function App() {
   const [openAlerts, setOpenAlerts] = useState(0);
   const [backupProblems, setBackupProblems] = useState(0);
   const [dataProblems, setDataProblems] = useState(0);
+  const [serviceProblems, setServiceProblems] = useState(0);
   const [logsTarget, setLogsTarget] = useState<{ nodeId: string; container: string; key: number } | null>(null);
 
   const gaming = useGaming(!needsToken && !isLoading);
@@ -66,11 +68,19 @@ export function App() {
         .getAlerts(100)
         .then((alerts) => setOpenAlerts(alerts.filter((a) => !a.resolved_at).length))
         .catch(() => undefined);
+    const pollServices = () =>
+      api
+        .getServiceHub()
+        .then((v) => setServiceProblems(v.items.filter((i) => i.health.status === 'down' || i.health.status === 'stopped').length))
+        .catch(() => undefined);
     pollAlerts();
+    pollServices();
+    const serviceTimer = setInterval(pollServices, 60000);
     const alertTimer = setInterval(pollAlerts, 60000);
     return () => {
       window.removeEventListener('homeorch:auth-required', onAuthRequired);
       clearInterval(alertTimer);
+      clearInterval(serviceTimer);
     };
   }, []);
 
@@ -243,6 +253,7 @@ export function App() {
         backupProblems={backupProblems}
         openAlerts={openAlerts}
         dataProblems={dataProblems}
+        serviceProblems={serviceProblems}
       />
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
@@ -342,6 +353,17 @@ export function App() {
           {activeTab === 'homeassistant' && <HomeAssistant nodes={nodes} />}
 
           {activeTab === 'media' && <Media />}
+
+          {activeTab === 'services' && (
+            <ServiceHub
+              onProblemCount={setServiceProblems}
+              onDataChanged={loadAllData}
+              onOpenLogs={(nodeId, container) => {
+                setLogsTarget({ nodeId, container, key: Date.now() });
+                setActiveTab('logs');
+              }}
+            />
+          )}
 
           {activeTab === 'catalog' && (
             <ServiceCatalog

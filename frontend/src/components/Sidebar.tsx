@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
   SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight, ScrollText,
-  BarChart3, BookOpen, Archive, FolderTree, Bot, HeartPulse, Gauge,
+  BarChart3, BookOpen, Archive, FolderTree, Bot, HeartPulse, Gauge, Activity,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -18,6 +18,7 @@ interface SidebarProps {
   backupProblems: number;
   openAlerts: number;
   dataProblems: number;
+  serviceProblems: number;
 }
 
 interface NavItem {
@@ -51,6 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   backupProblems,
   openAlerts,
   dataProblems,
+  serviceProblems,
 }) => {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -134,6 +136,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       heading: 'Services',
       items: [
+        {
+          tab: 'services',
+          label: 'Service Hub',
+          icon: Activity,
+          badge: serviceProblems,
+          title: serviceProblems ? `${serviceProblems} service(s) down` : undefined,
+        },
         { tab: 'catalog', label: 'Catalog', icon: Box },
         { tab: 'deploy', label: 'Deploy', icon: Rocket },
       ],

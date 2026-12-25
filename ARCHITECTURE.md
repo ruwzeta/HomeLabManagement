@@ -109,6 +109,7 @@ A template's `gpu_images` swaps the image when the GPU is passed through, e.g. l
 | `/api/files` | Per node: info (home, drives, root access), `list`, `preview`, `download` (folders as zip), `upload` (PUT, body streamed), `mkdir`, `rename`, `delete`, `root-access`; `transfers` (start, list, cancel, clear) |
 | `/api/docs` | Overview (nodes merged with devices, plus issues), `nodes/{id}` details, `devices`, `pages`, `export.md` |
 | `/api/media` | `config`, `status`, Jellyfin `scan` / `transcoding`, `users` (+ create, enable / disable, `import` into Jellyseerr), Jellyseerr `requests` (+ approve / decline), `wire` |
+| `/api/connectors` | Service Hub: every followed service with health, uptime, credential state and backup coverage; `check` (run checks now); `unmanaged` and `adopt` (containers HomeOrch didn't start); per service `widgets`, `actions/{id}` (`restart` is always there), `credential` (pasted keys, write-only), `release` (stop following an adopted container) |
 | `/api/agents` | Hermes Agent and Pi coding agent: placement and URLs, per agent `status`, `model` (writes Hermes' `config.yaml` or Pi's `models.json` + `settings.json` in the container to use one of HomeOrch's LLM endpoints), `cloud-model` (Anthropic, OpenAI, Gemini or OpenRouter: the key is stored as a per-agent `{{secret:<agent>_<provider>_api_key}}` and set as the provider's env var on the agent's allocation, so it reaches the container on the next deploy), `chat` (NDJSON stream; Hermes through its OpenAI-compatible gateway with `X-Hermes-Session-Id`, Pi as `pi --mode json --session-id` run with `docker exec`), Hermes `dashboard-login` |
 
 All `/api/*` routes except `/api/health` require `Authorization: Bearer <token>`. The token is `HOMEORCH_API_TOKEN`, or one generated on first start and kept in `<data dir>/api_token` (mode 0600). A `?token=` query parameter is also accepted on GET requests, for download links.
@@ -182,7 +183,15 @@ Independently of the token, `app/security.py` refuses browser requests from othe
 - `POST /awake` on the host agent restarts Windows' countdown to sleep; HomeOrch calls it on every tick while jobs wait or run.
 - API: `GET /api/gpu/queue`, `PUT /api/gpu/queue/settings`, `POST /api/gpu/queue/{job_id}/when`.
 
-## 14. Technology
+## 14. Service connectors (Service Hub)
+
+- **Connectors** (`ServiceTemplate.connector`, defaults in `services/connector_catalog.py`): a health check (`http` path on a container port, below 500 or listed statuses counts; `tcp`; or `container` state only), a credential (`config_file` read from the service's own file through its volumes and cached 10 minutes, `paste` kept in `app_settings`, `media` / `home_assistant` reusing those tabs' keys; sent as a header, Basic auth or a query parameter), up to six widgets (a dotted JSON path, `#` to count a list, `where` to count matching items), actions (API calls, plus a built-in container restart), a backup hint (container paths mapped to node folders; none means every read-write bind mount, an empty list means nothing worth keeping) and the web UI port and path. A template without one gets an HTTP check of its first TCP port, or a container check. Home Assistant joins as an outside service once its URL and token are saved.
+- **Checks** (`services/connectors.py`): every minute, one `docker ps -a` per node, then HTTP / TCP checks of running containers (16 at a time, 5 s timeout). States: up, down (container runs, check fails), stopped, missing (no container), unknown (node unreachable). Results live in memory; up/down/stopped are sampled into `service_health` (7 days) for the 24 h uptime. Insights alerts (`service:<id>`) open after `service_down_minutes`.
+- **Backups**: a service counts as backed up when one backup job on its node holds every folder (or a parent) and volume from its hint. The card creates a nightly job with those sources.
+- **Adopting** (`services/adopt.py`): running containers outside HomeOrch's compose project (not jobs, not HomeOrch's own) are listed with the catalog service they look like (`planner.match_service`). Adopting stores an allocation with `managed=False` and the container's name; ports and folders come from `docker inspect` as overrides, or become a new custom template (environment minus the image's own). Unmanaged allocations are left out of compose generation, reached by node address and published port even from the same node, and kept in place by auto placement.
+- **Compose import** (`services/compose_import.py`): drafts custom templates from a pasted or linked compose file (https, public addresses only, 500 KB). Named volumes become folders under the deploy dir; `${VAR:-default}` takes the default; build, env_file, port ranges and unset variables come back as warnings.
+
+## 15. Technology
 
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, aiosqlite, paramiko, httpx.
 - **Frontend**: Vite, React 19, Tailwind CSS, lucide-react.

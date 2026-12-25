@@ -15,11 +15,13 @@ import {
   ExternalLink,
   Cpu,
   Zap,
-  HardDrive
+  HardDrive,
+  FileCode2
 } from 'lucide-react';
 import { ServiceTemplate, ServiceAllocation, ServiceCategory } from '../types';
 import { CATEGORY_LABELS } from '../categories';
 import { CustomServiceModal } from './CustomServiceModal';
+import { ComposeImportModal } from './ComposeImportModal';
 
 interface ServiceCatalogProps {
   catalog: ServiceTemplate[];
@@ -40,6 +42,7 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showCustomModal, setShowCustomModal] = useState(false);
+  const [showImport, setShowImport] = useState(false);
 
   const present = new Set(catalog.map((s) => s.category));
   const categories = [
@@ -109,6 +112,13 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
         >
           <Plus className="w-4 h-4" />
           <span>Add custom service</span>
+        </button>
+        <button
+          onClick={() => setShowImport(true)}
+          className="flex items-center space-x-1.5 px-3 py-2 bg-dark-800 border border-dark-700 hover:bg-dark-700 text-gray-200 rounded-xl text-xs font-semibold whitespace-nowrap"
+        >
+          <FileCode2 className="w-4 h-4" />
+          <span>Import compose</span>
         </button>
         {/* Search */}
         <input
@@ -277,6 +287,13 @@ export const ServiceCatalog: React.FC<ServiceCatalogProps> = ({
             await onCreateCustomService(svc);
             setShowCustomModal(false);
           }}
+        />
+      )}
+      {showImport && (
+        <ComposeImportModal
+          existingIds={new Set(catalog.map((c) => c.id))}
+          onClose={() => setShowImport(false)}
+          onSave={onCreateCustomService}
         />
       )}
     </div>
