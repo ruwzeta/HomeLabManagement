@@ -90,6 +90,98 @@ class NodePublic(Node):
 # Service catalog & allocations
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Service connectors: what HomeOrch knows how to check, read and do for a service
+# ---------------------------------------------------------------------------
+
+_API_PATH = r"^/[^\s#]*$"
+_WIDGET_FIELD = r"^[A-Za-z0-9_.\-]*#?$"
+
+
+class HealthCheck(BaseModel):
+    """How HomeOrch decides a service is up. ``http`` asks ``path`` on a container port (a reply
+    below 500 counts, or one of ``ok_status``); ``tcp`` only opens the port; ``container`` only
+    looks at whether the container runs."""
+    kind: Literal["http", "tcp", "container"] = "http"
+    port: Optional[int] = Field(default=None, ge=1, le=65535)  # container port; default: the first one
+    path: str = Field(default="/", pattern=_API_PATH)
+    ok_status: list[int] = []
+    # Send the service's credential with the check (for APIs that answer 401 to everything else).
+    with_credential: bool = False
+
+
+class CredentialSpec(BaseModel):
+    """Where a service's API key comes from and how it is sent.
+
+    - ``config_file``: read from a file the service writes itself (``file`` is its path inside the
+      container, found on the node through the service's volumes); ``pattern``'s first group is the key.
+    - ``paste``: typed once in HomeOrch and stored as a secret.
+    - ``media``: the key already saved in the Media tab (``file`` names it: jellyfin or jellyseerr).
+    - ``home_assistant``: the access token saved in the Home Assistant tab.
+    """
+    kind: Literal["none", "config_file", "paste", "media", "home_assistant"] = "none"
+    file: str = Field(default="", max_length=300)
+    pattern: str = Field(default="", max_length=200)
+    # Header name, or "basic" (the key is user:password), or "query:<name>" (sent as a URL parameter).
+    send_as: str = Field(default="X-Api-Key", pattern=r"^(basic|query:[A-Za-z0-9_]{1,40}|[A-Za-z0-9-]{1,60})$")
+    # How the value is written into the header; {key} is replaced, e.g. 'MediaBrowser Token="{key}"'.
+    template: str = Field(default="{key}", max_length=100)
+    help: str = Field(default="", max_length=300)  # where to find it, for pasted keys
+
+    @field_validator("pattern")
+    @classmethod
+    def _regex(cls, v: str) -> str:
+        if v:
+            try:
+                if re.compile(v).groups < 1:
+                    raise ValueError("The pattern needs a group around the key")
+            except re.error as exc:
+                raise ValueError(f"Not a regular expression: {exc}") from exc
+        return v
+
+
+class WidgetStat(BaseModel):
+    """One number on a service's card, read from a JSON API.
+
+    ``field`` is a dotted path into the reply (``Items.0.Name``); a trailing ``#`` counts a list.
+    ``where`` counts only the list items whose fields match (a value ending in ``*`` matches by prefix).
+    """
+    label: str = Field(min_length=1, max_length=40)
+    path: str = Field(pattern=_API_PATH, max_length=300)
+    field: str = Field(default="", pattern=_WIDGET_FIELD, max_length=120)
+    where: dict[str, str] = {}
+    format: Literal["number", "count", "percent", "bytes"] = "number"
+
+
+class ConnectorAction(BaseModel):
+    """A button on a service's card that calls the service's own API."""
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,40}$")
+    label: str = Field(min_length=1, max_length=40)
+    method: Literal["POST", "PUT", "GET", "DELETE"] = "POST"
+    path: str = Field(pattern=_API_PATH, max_length=300)
+    body: Optional[dict] = None
+    confirm: bool = False  # ask before running it
+
+
+class BackupHint(BaseModel):
+    """What to back up: container paths, mapped to folders on the node through the service's volumes.
+    None means every read-write bind mount; an empty list means nothing worth keeping (caches, models)."""
+    paths: Optional[list[str]] = None
+    stop: bool = False  # stop the container while it is copied (databases)
+
+
+class ServiceConnector(BaseModel):
+    health: HealthCheck = HealthCheck()
+    credential: CredentialSpec = CredentialSpec()
+    widgets: list[WidgetStat] = Field(default=[], max_length=6)
+    actions: list[ConnectorAction] = Field(default=[], max_length=8)
+    backup: BackupHint = BackupHint()
+    # The web UI: a container port (default: the health port) and path.
+    web_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    web_path: str = Field(default="/", pattern=_API_PATH)
+    has_web: bool = True
+
+
 class ServiceTemplate(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
     name: str
@@ -128,6 +220,8 @@ class ServiceTemplate(BaseModel):
     api_kind: Optional[LLMApiKind] = None
     # Image used instead of `image` when the node's GPU of that vendor is passed through.
     gpu_images: dict[GpuVendor, str] = {}
+    # How HomeOrch checks it, reads its numbers and calls its API (Service Hub).
+    connector: Optional[ServiceConnector] = None
     builtin: bool = True
 
     @field_validator("docs_url")
@@ -144,6 +238,10 @@ class ServiceAllocation(BaseModel):
     port_overrides: dict[int, int] = {}  # container_port -> host_port
     env_overrides: dict[str, str] = {}
     volume_overrides: dict[str, str] = {}  # container_path -> host_path
+    # False for a container HomeOrch adopted but didn't start: it is checked and shown, never
+    # deployed, and HomeOrch reaches it by node address and published port.
+    managed: bool = True
+    container_name: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
 # ---------------------------------------------------------------------------
@@ -989,9 +1087,12 @@ class AlertSettings(BaseModel):
     anomalies: bool = True
     anomaly_minutes: int = Field(default=15, ge=5, le=1440)
     backup_overdue: bool = True
+    # Service Hub: a service's health check failing
+    service_down: bool = True
+    service_down_minutes: int = Field(default=5, ge=1, le=1440)
 
 
-AlertKind = Literal["offline", "disk", "restarts", "stale", "forecast", "anomaly", "backup"]
+AlertKind = Literal["offline", "disk", "restarts", "stale", "forecast", "anomaly", "backup", "service"]
 
 
 class AlertEvent(BaseModel):
@@ -1721,3 +1822,101 @@ class HAEntityOption(BaseModel):
     state: str = ""
     unit: str = ""
     device_class: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Service Hub (connectors at work)
+# ---------------------------------------------------------------------------
+
+# up: the check passed. down: the container runs but the check failed. stopped: the container
+# exists and isn't running. missing: no such container on the node. unknown: not checked yet,
+# or the node can't be reached.
+HealthStatus = Literal["up", "down", "stopped", "missing", "unknown"]
+
+
+class ServiceHealth(BaseModel):
+    status: HealthStatus = "unknown"
+    detail: str = ""
+    latency_ms: Optional[float] = None
+    checked_at: Optional[str] = None
+    since: Optional[str] = None  # when the status last changed
+
+
+class WidgetValue(BaseModel):
+    label: str
+    value: Optional[float] = None
+    text: str = ""  # formatted for the card
+    error: Optional[str] = None
+
+
+class BackupCoverage(BaseModel):
+    paths: list[str] = []          # folders on the node the service keeps its data in
+    covered_by: list[str] = []     # backup jobs that include all of them
+    stop: bool = False             # the job should stop the container while it copies
+    volumes: list[str] = []        # Docker volumes (adopted containers)
+
+
+class ServiceHubItem(BaseModel):
+    id: str
+    name: str
+    category: str
+    kind: Literal["service", "external"] = "service"
+    node_id: Optional[str] = None
+    node_name: str = ""
+    container: Optional[str] = None
+    adopted: bool = False
+    web_url: Optional[str] = None
+    check: str = ""                # what the health check does, in words
+    health: ServiceHealth = ServiceHealth()
+    uptime_24h: Optional[float] = None  # % of checks that passed
+    credential: Literal["none", "ok", "missing"] = "none"
+    credential_kind: str = "none"
+    credential_help: str = ""
+    widgets: list[str] = []        # labels; values come from /widgets
+    actions: list[ConnectorAction] = []
+    can_restart: bool = False
+    backup: Optional[BackupCoverage] = None
+    cpu_percent: Optional[float] = None  # average over the last hour (Insights)
+    mem_mb: Optional[float] = None
+
+
+class ServiceHubView(BaseModel):
+    items: list[ServiceHubItem]
+    counts: dict[str, int] = {}
+    checks_enabled: bool = True
+
+
+class UnmanagedContainer(BaseModel):
+    node_id: str
+    node_name: str
+    name: str
+    image: str
+    state: str
+    ports: str = ""
+    compose_project: Optional[str] = None
+    match_id: Optional[str] = None     # the catalog service it looks like
+    match_name: Optional[str] = None
+    match_taken: Optional[str] = None  # why it can't be adopted as that service
+
+
+class AdoptRequest(BaseModel):
+    node_id: str
+    container: str = Field(pattern=DOCKER_NAME_PATTERN)
+    # Adopt as this catalog service; empty: as a new custom service built from the container.
+    service_id: Optional[str] = None
+    new_id: Optional[str] = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+class ComposeImportRequest(BaseModel):
+    yaml: str = Field(default="", max_length=512_000)
+    url: str = Field(default="", max_length=500)
+
+
+class ComposeImportResult(BaseModel):
+    templates: list[ServiceTemplate]
+    warnings: list[str] = []
+    conflicts: list[str] = []  # ids already in the catalog
+
+
+class CredentialInput(BaseModel):
+    value: str = Field(min_length=1, max_length=500, pattern=r"^[^\n\r\x00]*$")

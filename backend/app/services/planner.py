@@ -485,7 +485,10 @@ def optimize_placement(
         for c in (ctx.nodes.get(node.id) or NodeObservation()).containers:
             sid = match_service(c, catalog)
             if sid:
-                running.setdefault(sid, []).append(_Running(node, c, _managed_by_homeorch(c, node, sid)))
+                adopted = alloc_by_id.get(sid)
+                known = bool(adopted and not adopted.managed and adopted.node_id == node.id
+                             and adopted.container_name == c.name)
+                running.setdefault(sid, []).append(_Running(node, c, known or _managed_by_homeorch(c, node, sid)))
 
     obs_map = {n.id: ctx.nodes.get(n.id) or NodeObservation() for n in nodes}
     free_ram: Dict[str, float] = {}

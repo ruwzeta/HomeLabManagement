@@ -10,7 +10,8 @@ from app.database import (
     save_allocation,
     save_custom_service,
 )
-from app.models import ServiceAllocation, ServiceTemplate
+from app.models import ComposeImportRequest, ComposeImportResult, ServiceAllocation, ServiceTemplate
+from app.services.compose_import import import_compose
 from app.services.catalog import BUILTIN_IDS
 
 router = APIRouter(prefix="/api/services", tags=["Services & Allocations"])
@@ -29,6 +30,14 @@ async def create_custom_service(template: ServiceTemplate):
     if any(s.id == template.id for s in await load_catalog()):
         raise HTTPException(status_code=409, detail=f"Service '{template.id}' already exists")
     return await save_custom_service(template)
+
+
+@router.post("/import-compose", response_model=ComposeImportResult)
+async def import_compose_file(payload: ComposeImportRequest):
+    """Drafts of custom services from a docker-compose file (pasted or linked). Nothing is saved:
+    the dashboard shows them for review and saves the ones you keep through POST /custom."""
+    existing = {s.id for s in await load_catalog()}
+    return await import_compose(payload.yaml, payload.url, existing)
 
 
 @router.put("/custom/{service_id}", response_model=ServiceTemplate)

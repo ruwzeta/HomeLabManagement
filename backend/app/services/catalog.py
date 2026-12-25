@@ -1,6 +1,7 @@
 from typing import List, Dict
 from app.models import ServiceTemplate, PortMapping, VolumeMapping
 from app.services import f1_race_replay
+from app.services.connector_catalog import BUILTIN_CONNECTORS
 
 DEFAULT_CATALOG: List[ServiceTemplate] = [
     # --- MEDIA & STREAMING ---
@@ -699,6 +700,9 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
     ),
     f1_race_replay.TEMPLATE,
 ]
+
+for _template in DEFAULT_CATALOG:
+    _template.connector = BUILTIN_CONNECTORS.get(_template.id)
 
 BUILTIN_IDS = {t.id for t in DEFAULT_CATALOG}
 

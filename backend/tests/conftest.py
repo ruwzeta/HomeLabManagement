@@ -64,6 +64,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "seed_demo", False)
     monkeypatch.setattr(settings, "register_local_node", True)
     monkeypatch.setattr(settings, "gpu_queue", False)  # tests look at the queue themselves, with run_gpu_queue
+    monkeypatch.setattr(settings, "connector_checks", False)  # tests run connectors.check_all themselves
     return tmp_path
 
 
