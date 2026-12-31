@@ -17,7 +17,7 @@ from app.models import (
     AlertEvent, Anomaly, BackupJob, Digest, BackupRun, BackupTarget, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
     ServiceTemplate, UpdateRun,
 )
-from app.services.catalog import BUILTIN_IDS, merge_catalog
+from app.services.catalog import BUILTIN_IDS, LATE_BUILTIN_IDS, merge_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -479,7 +479,8 @@ async def load_catalog() -> List[ServiceTemplate]:
 
 
 async def save_custom_service(template: ServiceTemplate) -> ServiceTemplate:
-    if template.id in BUILTIN_IDS:
+    if template.id in BUILTIN_IDS and not (template.id in LATE_BUILTIN_IDS
+                                           and any(c.id == template.id for c in await get_custom_services())):
         raise ValueError(f"'{template.id}' is a built-in service id")
     template.builtin = False
     async with connect() as db:

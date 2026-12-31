@@ -111,3 +111,44 @@ def test_split_pack_is_flagged_and_remove_turns_members_off(client):
     assert view["state"] == "available"
     allocs = {x["service_id"]: x for x in client.get("/api/services/allocations").json()}
     assert not allocs["immich-server"]["enabled"] and not allocs["immich-redis"]["enabled"]
+
+
+def test_remove_keeps_what_a_kept_member_needs(client):
+    node = _node(client)
+    client.post("/api/packs/immich/install", json={"node_id": node["id"]})
+    client.post("/api/services/custom", json={"id": "photo-sync", "name": "Photo sync", "category": "custom",
+                                              "image": "alpine", "dependencies": ["immich-server"]})
+    client.post("/api/services/allocations", json={"service_id": "photo-sync", "node_id": node["id"]})
+    client.post("/api/packs/immich/remove")
+    allocs = {x["service_id"]: x for x in client.get("/api/services/allocations").json()}
+    for sid in ("immich-server", "immich-postgres", "immich-redis"):
+        assert allocs[sid]["enabled"], sid
+    assert not allocs["immich-machine-learning"]["enabled"]
+
+
+def test_older_custom_service_under_a_pack_id_is_kept(client):
+    import asyncio
+    from app.database import connect
+    from app.models import ServiceTemplate
+
+    own = ServiceTemplate(id="immich-server", name="My Immich", category="custom", image="my/immich:1",
+                          builtin=False)
+
+    async def insert():
+        async with connect() as db:
+            await db.execute("INSERT INTO custom_services (id, data) VALUES (?, ?)", (own.id, own.model_dump_json()))
+            await db.commit()
+    asyncio.run(insert())
+
+    catalog = [s for s in client.get("/api/services").json() if s["id"] == "immich-server"]
+    assert len(catalog) == 1 and catalog[0]["image"] == "my/immich:1" and catalog[0]["builtin"] is False
+    node = _node(client)
+    assert client.post("/api/packs/immich/install", json={"node_id": node["id"]}).status_code == 409
+    # It stays editable and deletable; once deleted, the pack's template is back.
+    assert client.put("/api/services/custom/immich-server", json={**catalog[0], "image": "my/immich:2"}).status_code == 200
+    assert client.delete("/api/services/custom/immich-server").status_code == 200
+    back = next(s for s in client.get("/api/services").json() if s["id"] == "immich-server")
+    assert back["builtin"] is True
+    # A new custom service can't take a pack id.
+    assert client.post("/api/services/custom", json={**catalog[0], "image": "x"}).status_code == 409
+    assert client.delete("/api/services/custom/immich-server").status_code == 400

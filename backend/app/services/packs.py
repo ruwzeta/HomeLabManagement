@@ -298,6 +298,10 @@ def plan_install(
     missing = [m.service_id for m in pack.members if m.service_id not in catalog]
     if missing:
         raise PackError(f"The catalog has no '{missing[0]}' service.", 500)
+    own = [m.service_id for m in pack.members if not catalog[m.service_id].builtin]
+    if own:
+        raise PackError(f"You already have your own service called '{own[0]}' in the catalog. Delete or "
+                        f"rename it before installing the {pack.name} pack, so your setup isn't replaced.", 409)
 
     by_id = {a.service_id: a for a in allocations}
     warnings: List[str] = []
@@ -369,13 +373,16 @@ def plan_remove(
     service still needs stay on. Data folders are left on disk."""
     by_id = {a.service_id: a for a in allocations}
     members = {m.service_id for m in pack.members}
+    # Everything enabled services outside the pack still need, followed through dependencies
+    # (a kept member keeps its own database too).
     needed_elsewhere = set()
-    for a in allocations:
-        if not a.enabled or a.service_id in members:
-            continue
-        svc = catalog.get(a.service_id)
-        if svc:
-            needed_elsewhere.update(svc.dependencies)
+    todo = [a.service_id for a in allocations if a.enabled and a.service_id not in members]
+    while todo:
+        svc = catalog.get(todo.pop())
+        for dep in svc.dependencies if svc else []:
+            if dep not in needed_elsewhere:
+                needed_elsewhere.add(dep)
+                todo.append(dep)
     out = []
     for sid in members:
         a = by_id.get(sid)
