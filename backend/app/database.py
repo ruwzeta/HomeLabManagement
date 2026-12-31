@@ -149,6 +149,17 @@ async def init_db() -> None:
                 volume_overrides TEXT DEFAULT '{}'
             )
         """)
+        await _add_missing_columns(db, "allocations", {"managed": "INTEGER NOT NULL DEFAULT 1",
+                                                       "container_name": "TEXT"})
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS service_health (
+                service_id TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                up INTEGER NOT NULL,
+                latency_ms REAL
+            )
+        """)
+        await db.execute("CREATE INDEX IF NOT EXISTS service_health_ts ON service_health (service_id, ts)")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS deployment_logs (
                 id TEXT PRIMARY KEY,
@@ -509,6 +520,8 @@ async def get_all_allocations(catalog: Optional[Iterable[ServiceTemplate]] = Non
             port_overrides={int(k): int(v) for k, v in port_ov.items()},
             env_overrides=json.loads(r["env_overrides"] or "{}"),
             volume_overrides=json.loads(r["volume_overrides"] or "{}"),
+            managed=bool(r["managed"]),
+            container_name=r["container_name"],
         )
     if catalog is not None:
         for svc in catalog:
@@ -519,14 +532,17 @@ async def get_all_allocations(catalog: Optional[Iterable[ServiceTemplate]] = Non
 async def save_allocation(allocation: ServiceAllocation) -> None:
     async with connect() as db:
         await db.execute("""
-            INSERT INTO allocations (service_id, node_id, enabled, port_overrides, env_overrides, volume_overrides)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO allocations (service_id, node_id, enabled, port_overrides, env_overrides, volume_overrides,
+                                     managed, container_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(service_id) DO UPDATE SET
                 node_id=excluded.node_id,
                 enabled=excluded.enabled,
                 port_overrides=excluded.port_overrides,
                 env_overrides=excluded.env_overrides,
-                volume_overrides=excluded.volume_overrides
+                volume_overrides=excluded.volume_overrides,
+                managed=excluded.managed,
+                container_name=excluded.container_name
         """, (
             allocation.service_id,
             allocation.node_id,
@@ -534,6 +550,8 @@ async def save_allocation(allocation: ServiceAllocation) -> None:
             json.dumps(allocation.port_overrides),
             json.dumps(allocation.env_overrides),
             json.dumps(allocation.volume_overrides),
+            1 if allocation.managed else 0,
+            allocation.container_name if not allocation.managed else None,
         ))
         await db.commit()
 
@@ -1508,3 +1526,24 @@ async def list_digests(limit: int = 20) -> List[Digest]:
     async with connect() as db:
         cursor = await db.execute("SELECT data FROM digests ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
         return [Digest.model_validate_json(r["data"]) for r in await cursor.fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Service Hub health history
+# ---------------------------------------------------------------------------
+
+async def save_health_samples(ts: int, rows: List[tuple]) -> None:
+    """rows: (service_id, up, latency_ms). Keeps 7 days."""
+    async with connect() as db:
+        await db.executemany("INSERT INTO service_health (service_id, ts, up, latency_ms) VALUES (?, ?, ?, ?)",
+                             [(sid, ts, 1 if up else 0, latency) for sid, up, latency in rows])
+        await db.execute("DELETE FROM service_health WHERE ts < ?", (ts - 7 * 86400,))
+        await db.commit()
+
+
+async def health_uptime(since: int) -> Dict[str, float]:
+    """service id -> % of checks since `since` that passed."""
+    async with connect() as db:
+        cursor = await db.execute(
+            "SELECT service_id, AVG(up) * 100 AS pct FROM service_health WHERE ts >= ? GROUP BY service_id", (since,))
+        return {r["service_id"]: float(r["pct"]) for r in await cursor.fetchall()}

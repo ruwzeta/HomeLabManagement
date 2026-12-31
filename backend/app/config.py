@@ -109,6 +109,8 @@ class Settings(BaseModel):
 
     # Start queued GPU jobs, and pause training when the overnight hours end.
     gpu_queue: bool = _env_bool("HOMEORCH_GPU_QUEUE", True)
+    # Service Hub health checks, every minute.
+    connector_checks: bool = _env_bool("HOMEORCH_CONNECTOR_CHECKS", True)
 
     # Timeouts (seconds) for remote commands.
     command_timeout: int = int(os.environ.get("HOMEORCH_COMMAND_TIMEOUT", "30"))

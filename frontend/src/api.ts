@@ -87,6 +87,10 @@ import type {
   AgentStatus,
   AgentDashboardLogin,
   CloudProvider,
+  ServiceHubView,
+  WidgetValue,
+  UnmanagedContainer,
+  ComposeImportResult,
 } from './types';
 
 const API_BASE = '/api';
@@ -381,6 +385,21 @@ export const api = {
   setupHomeAssistantCast: (knownHosts: string[]) =>
     json<{ message: string }>('/homeassistant/cast/setup', { method: 'POST', body: JSON.stringify({ known_hosts: knownHosts }) }),
   setupHomeAssistantWeather: () => json<{ message: string }>('/homeassistant/weather/setup', { method: 'POST' }),
+
+  // Service Hub: connectors, adopting containers, importing compose files
+  getServiceHub: () => json<ServiceHubView>('/connectors'),
+  checkServicesNow: () => json<ServiceHubView>('/connectors/check', { method: 'POST' }),
+  getServiceWidgets: (id: string) => json<WidgetValue[]>(`/connectors/${enc(id)}/widgets`),
+  runServiceAction: (id: string, actionId: string) =>
+    json<{ message: string }>(`/connectors/${enc(id)}/actions/${enc(actionId)}`, { method: 'POST' }),
+  saveServiceCredential: (id: string, value: string) =>
+    json<{ message: string }>(`/connectors/${enc(id)}/credential`, { method: 'PUT', body: JSON.stringify({ value }) }),
+  getUnmanagedContainers: () => json<{ containers: UnmanagedContainer[]; unreachable: string[] }>('/connectors/unmanaged'),
+  adoptContainer: (body: { node_id: string; container: string; service_id?: string | null; new_id?: string | null }) =>
+    json<{ service_id: string; message: string }>('/connectors/adopt', { method: 'POST', body: JSON.stringify(body) }),
+  releaseService: (id: string) => json<{ message: string }>(`/connectors/${enc(id)}/release`, { method: 'POST' }),
+  importCompose: (body: { yaml?: string; url?: string }) =>
+    json<ComposeImportResult>('/services/import-compose', { method: 'POST', body: JSON.stringify(body) }),
 
   // Media: Jellyfin + Jellyseerr
   getMediaConfig: () => json<MediaConfig>('/media/config'),

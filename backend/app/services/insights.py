@@ -25,6 +25,7 @@ from app.models import (
     ActivityDay, ActivityStats, AlertEvent, AlertSettings, HomeAssistantConfig, ContainerMetricPoint, ContainerMetricSeries,
     HostMetrics, InsightsSummary, MetricRange, Node, NodeInsight, NodeMetricPoint, NodeMetricSeries,
 )
+from app.services import connectors
 from app.services import datahealth
 from app.services import docker_ops
 from app.services import executor as ex
@@ -300,6 +301,8 @@ async def conditions(results: List[Tuple[Node, NodeSample]], cfg: AlertSettings,
     # Data Health's conditions (stale sensors, disk forecasts, anomalies, overdue backups), as
     # found by its last evaluation.
     found.update(datahealth.alert_conditions())
+    # Service Hub: services whose health check keeps failing.
+    found.update(connectors.alert_conditions(cfg, now, frozenset(open_keys)))
     return found
 
 

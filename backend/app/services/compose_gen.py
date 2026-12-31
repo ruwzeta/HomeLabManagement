@@ -95,7 +95,8 @@ def resolve_service_endpoint(
         return "localhost", host_port_for(svc, None, container_port), False
 
     target_node = ctx.node_map[alloc.node_id]  # type: ignore[index]
-    if from_node is not None and target_node.id == from_node.id:
+    # An adopted container isn't on HomeOrch's network, so even neighbours use its published port.
+    if from_node is not None and target_node.id == from_node.id and alloc.managed:
         cport = container_port or (svc.default_ports[0].container if svc.default_ports else None)
         return routed_via(ctx, svc, target_node.id) or target_id, cport, True
     return target_node.hostname, host_port_for(svc, alloc, container_port), True
@@ -177,7 +178,8 @@ def gpu_settings(svc: ServiceTemplate, node: Node) -> Dict[str, Any]:
 def generate_node_compose(node: Node, ctx: RenderContext) -> Tuple[str, str, List[str]]:
     """Returns (docker-compose.yml, .env, warnings) for the node."""
     warnings: List[str] = []
-    node_allocations = [a for a in ctx.active_allocations.values() if a.node_id == node.id]
+    # Adopted containers run on their own; HomeOrch only knows where they are.
+    node_allocations = [a for a in ctx.active_allocations.values() if a.node_id == node.id and a.managed]
 
     compose: Dict[str, Any] = {
         "services": {},

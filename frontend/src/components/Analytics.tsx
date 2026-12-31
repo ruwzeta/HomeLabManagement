@@ -69,6 +69,7 @@ const ALERT_ICON = {
   forecast: TrendingUp,
   anomaly: Activity,
   backup: Archive,
+  service: Activity,
 };
 
 export const Analytics: React.FC<{
@@ -349,6 +350,26 @@ export const Analytics: React.FC<{
                 className={`${inputCls} w-16`}
                 value={settings.anomaly_minutes}
                 onChange={(e) => setSettings({ ...settings, anomaly_minutes: Number(e.target.value) })}
+              />
+              min
+            </label>
+            <div className="sm:col-span-2 lg:col-span-3 pt-2 mt-1 border-t border-dark-700 text-[11px] uppercase tracking-wider text-gray-500">
+              Service Hub
+            </div>
+            <label className="flex items-center gap-2 flex-wrap">
+              <input
+                type="checkbox"
+                checked={settings.service_down ?? true}
+                onChange={(e) => setSettings({ ...settings, service_down: e.target.checked })}
+              />
+              Service check failing for
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                className={`${inputCls} w-16`}
+                value={settings.service_down_minutes ?? 5}
+                onChange={(e) => setSettings({ ...settings, service_down_minutes: Number(e.target.value) })}
               />
               min
             </label>

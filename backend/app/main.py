@@ -14,9 +14,11 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    agents, backups, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    agents, backups, connectors, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
 )
 from app.services.agents import AgentError
+from app.services.compose_import import ComposeImportError
+from app.services.connectors import ConnectorError
 from app.services.docker_ops import DockerError
 from app.services.executor import ExecutorError
 from app.services.gaming import GamingError
@@ -26,7 +28,7 @@ from app.services.llm import LLMError
 from app.services.media import MediaError
 from app.services.ml import MLError
 from app.services import (
-    backup_scheduler, backup_service, gaming, gpu_queue, insights as insights_service, update_scheduler, update_service,
+    backup_scheduler, backup_service, connectors as connectors_service, gaming, gpu_queue, insights as insights_service, update_scheduler, update_service,
 )
 from app.services.restic import BackupError
 from app.services.os_updates import UpdateError
@@ -48,8 +50,9 @@ async def lifespan(app: FastAPI):
     sampler = asyncio.create_task(insights_service.run_forever()) if settings.metrics_sampler else None
     backups_task = asyncio.create_task(backup_scheduler.run_forever()) if settings.backup_scheduler else None
     queue_task = asyncio.create_task(gpu_queue.run_forever(llm._all_endpoints)) if settings.gpu_queue else None
+    checks_task = asyncio.create_task(connectors_service.run_forever()) if settings.connector_checks else None
     yield
-    for task in (scheduler, sampler, backups_task, queue_task):
+    for task in (scheduler, sampler, backups_task, queue_task, checks_task):
         if task:
             task.cancel()
     await update_service.shutdown()
@@ -96,6 +99,16 @@ async def executor_error_handler(_: Request, exc: ExecutorError):
 
 @app.exception_handler(AgentError)
 async def agent_error_handler(_: Request, exc: AgentError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+@app.exception_handler(ConnectorError)
+async def connector_error_handler(_: Request, exc: ConnectorError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+@app.exception_handler(ComposeImportError)
+async def compose_import_error_handler(_: Request, exc: ComposeImportError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
@@ -173,6 +186,7 @@ app.include_router(docs.router)
 app.include_router(backups.router)
 app.include_router(files.router)
 app.include_router(agents.router)
+app.include_router(connectors.router)
 
 
 @app.get("/api/health")

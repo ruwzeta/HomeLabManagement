@@ -79,6 +79,11 @@ export interface ServiceTemplate {
   always_on: boolean;
   api_kind?: LLMApiKind | null;
   gpu_images?: Partial<Record<GpuVendor, string>>;
+  network_via?: string | null;
+  cap_add?: string[];
+  devices?: string[];
+  init?: boolean;
+  connector?: ServiceConnector | null;
   builtin: boolean;
 }
 
@@ -89,6 +94,8 @@ export interface ServiceAllocation {
   port_overrides: Record<number, number>;
   env_overrides: Record<string, string>;
   volume_overrides: Record<string, string>;
+  managed?: boolean;
+  container_name?: string | null;
 }
 
 export interface NodeResourceUsage {
@@ -971,9 +978,11 @@ export interface AlertSettings {
   anomalies: boolean;
   anomaly_minutes: number;
   backup_overdue: boolean;
+  service_down: boolean;
+  service_down_minutes: number;
 }
 
-export type AlertKind = 'offline' | 'disk' | 'restarts' | 'stale' | 'forecast' | 'anomaly' | 'backup';
+export type AlertKind = 'offline' | 'disk' | 'restarts' | 'stale' | 'forecast' | 'anomaly' | 'backup' | 'service';
 
 export interface AlertEvent {
   id: string;
@@ -1505,4 +1514,101 @@ export interface HAEntityOption {
   state: string;
   unit: string;
   device_class: string;
+}
+
+// ---------------------------------------------------------------------------
+// Service Hub (service connectors)
+// ---------------------------------------------------------------------------
+
+export interface ConnectorAction {
+  id: string;
+  label: string;
+  method: 'POST' | 'PUT' | 'GET' | 'DELETE';
+  path: string;
+  body?: Record<string, unknown> | null;
+  confirm: boolean;
+}
+
+export interface ServiceConnector {
+  health: { kind: 'http' | 'tcp' | 'container'; port?: number | null; path: string; ok_status: number[]; with_credential: boolean };
+  credential: { kind: 'none' | 'config_file' | 'paste' | 'media' | 'home_assistant'; help: string };
+  widgets: { label: string; path: string; field: string; format: string }[];
+  actions: ConnectorAction[];
+  backup: { paths?: string[] | null; stop: boolean };
+  web_port?: number | null;
+  web_path: string;
+  has_web: boolean;
+}
+
+export type ServiceHealthStatus = 'up' | 'down' | 'stopped' | 'missing' | 'unknown';
+
+export interface ServiceHealth {
+  status: ServiceHealthStatus;
+  detail: string;
+  latency_ms?: number | null;
+  checked_at?: string | null;
+  since?: string | null;
+}
+
+export interface WidgetValue {
+  label: string;
+  value?: number | null;
+  text: string;
+  error?: string | null;
+}
+
+export interface BackupCoverage {
+  paths: string[];
+  covered_by: string[];
+  stop: boolean;
+  volumes: string[];
+}
+
+export interface ServiceHubItem {
+  id: string;
+  name: string;
+  category: string;
+  kind: 'service' | 'external';
+  node_id?: string | null;
+  node_name: string;
+  container?: string | null;
+  adopted: boolean;
+  web_url?: string | null;
+  check: string;
+  health: ServiceHealth;
+  uptime_24h?: number | null;
+  credential: 'none' | 'ok' | 'missing';
+  credential_kind: string;
+  credential_help: string;
+  widgets: string[];
+  actions: ConnectorAction[];
+  can_restart: boolean;
+  backup?: BackupCoverage | null;
+  cpu_percent?: number | null;
+  mem_mb?: number | null;
+}
+
+export interface ServiceHubView {
+  items: ServiceHubItem[];
+  counts: Partial<Record<ServiceHealthStatus, number>>;
+  checks_enabled: boolean;
+}
+
+export interface UnmanagedContainer {
+  node_id: string;
+  node_name: string;
+  name: string;
+  image: string;
+  state: string;
+  ports: string;
+  compose_project?: string | null;
+  match_id?: string | null;
+  match_name?: string | null;
+  match_taken?: string | null;
+}
+
+export interface ComposeImportResult {
+  templates: ServiceTemplate[];
+  warnings: string[];
+  conflicts: string[];
 }
