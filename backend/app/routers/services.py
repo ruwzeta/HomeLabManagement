@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from app.database import (
     delete_custom_service,
     get_all_allocations,
+    get_custom_services,
     get_all_nodes,
     load_catalog,
     save_allocation,
@@ -12,9 +13,16 @@ from app.database import (
 )
 from app.models import ComposeImportRequest, ComposeImportResult, ServiceAllocation, ServiceTemplate
 from app.services.compose_import import import_compose
-from app.services.catalog import BUILTIN_IDS
+from app.services.catalog import BUILTIN_IDS, LATE_BUILTIN_IDS
 
 router = APIRouter(prefix="/api/services", tags=["Services & Allocations"])
+
+
+async def _is_builtin(service_id: str) -> bool:
+    """True for a built-in service, unless it is an older custom service kept under a pack id."""
+    if service_id not in BUILTIN_IDS:
+        return False
+    return not (service_id in LATE_BUILTIN_IDS and any(c.id == service_id for c in await get_custom_services()))
 
 
 @router.get("", response_model=List[ServiceTemplate])
@@ -42,7 +50,7 @@ async def import_compose_file(payload: ComposeImportRequest):
 
 @router.put("/custom/{service_id}", response_model=ServiceTemplate)
 async def update_custom_service(service_id: str, template: ServiceTemplate):
-    if service_id in BUILTIN_IDS:
+    if await _is_builtin(service_id):
         raise HTTPException(status_code=400, detail="Built-in services cannot be edited")
     if template.id != service_id:
         raise HTTPException(status_code=400, detail="Service id cannot be changed")
@@ -51,7 +59,7 @@ async def update_custom_service(service_id: str, template: ServiceTemplate):
 
 @router.delete("/custom/{service_id}")
 async def remove_custom_service(service_id: str):
-    if service_id in BUILTIN_IDS:
+    if await _is_builtin(service_id):
         raise HTTPException(status_code=400, detail="Built-in services cannot be deleted")
     if not await delete_custom_service(service_id):
         raise HTTPException(status_code=404, detail="Custom service not found")

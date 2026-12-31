@@ -14,7 +14,7 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    access, agents, backups, connectors, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, planner, services, updates,
+    access, agents, backups, connectors, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, packs, planner, services, updates,
 )
 from app.services.agents import AgentError
 from app.services.compose_import import ComposeImportError
@@ -32,6 +32,7 @@ from app.services import (
 )
 from app.services.restic import BackupError
 from app.services.os_updates import UpdateError
+from app.services.packs import PackError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -107,6 +108,11 @@ async def connector_error_handler(_: Request, exc: ConnectorError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+@app.exception_handler(PackError)
+async def pack_error_handler(_: Request, exc: PackError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 @app.exception_handler(ComposeImportError)
 async def compose_import_error_handler(_: Request, exc: ComposeImportError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
@@ -171,6 +177,7 @@ app.include_router(nodes.router)
 app.include_router(fleet.router)
 app.include_router(gpu.router)
 app.include_router(services.router)
+app.include_router(packs.router)
 app.include_router(planner.router)
 app.include_router(deploy.router)
 app.include_router(jobs.router)

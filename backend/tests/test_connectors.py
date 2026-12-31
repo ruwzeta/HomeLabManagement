@@ -341,7 +341,7 @@ def test_adopted_services_are_reached_by_published_port_even_from_neighbours(cli
 
 COMPOSE = """
 services:
-  immich-server:
+  photo-server:
     image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
     ports: ["2283:2283", "127.0.0.1:9090:9090/udp", "8000-8010:8000-8010"]
     volumes:
@@ -376,12 +376,12 @@ volumes:
 def test_compose_import_drafts_templates(client):
     res = client.post("/api/services/import-compose", json={"yaml": COMPOSE}).json()
     t = {x["id"]: x for x in res["templates"]}
-    assert set(t) == {"immich-server", "database", "vpn-app"} and res["conflicts"] == []
-    im = t["immich-server"]
-    assert im["image"] == "ghcr.io/immich-app/immich-server:release" and im["name"] == "Immich Server"
+    assert set(t) == {"photo-server", "database", "vpn-app"} and res["conflicts"] == []
+    im = t["photo-server"]
+    assert im["image"] == "ghcr.io/immich-app/immich-server:release" and im["name"] == "Photo Server"
     assert im["default_ports"] == [{"host": 2283, "container": 2283, "protocol": "tcp"},
                                    {"host": 9090, "container": 9090, "protocol": "udp"}]
-    assert [v["host_path"] for v in im["storage_requirements"]] == ["./library", "/etc/localtime", "./immich-server/model-cache"]
+    assert [v["host_path"] for v in im["storage_requirements"]] == ["./library", "/etc/localtime", "./photo-server/model-cache"]
     assert im["storage_requirements"][1]["mode"] == "ro"
     assert im["env_variables"] == {"DB_PASSWORD": "", "TZ": "Europe/Paris"}
     assert im["requires_gpu"] and im["preferred_gpu_type"] == "nvidia" and im["min_ram_mb"] == 4096
@@ -397,7 +397,7 @@ def test_compose_import_drafts_templates(client):
     # Saving goes through the normal custom-service route.
     assert client.post("/api/services/custom", json=im).status_code == 200
     again = client.post("/api/services/import-compose", json={"yaml": COMPOSE}).json()
-    assert again["conflicts"] == ["immich-server"]
+    assert again["conflicts"] == ["photo-server"]
 
 
 def test_compose_import_errors(client):

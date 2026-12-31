@@ -1613,6 +1613,54 @@ export interface ComposeImportResult {
   conflicts: string[];
 }
 
+// Service packs: several catalog services installed together on one node
+export interface PackInput {
+  id: string;
+  label: string;
+  help: string;
+  kind: 'path' | 'text';
+  default: string;
+  service_id: string;
+  container_path: string;
+  env: string;
+}
+
+export interface PackMemberStatus {
+  service_id: string;
+  name: string;
+  role: string;
+  optional: boolean;
+  enabled: boolean;
+  node_id?: string | null;
+}
+
+export interface PackView {
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  main: string;
+  inputs: PackInput[];
+  next_steps: string[];
+  docs_url?: string | null;
+  gpu_note: string;
+  state: 'available' | 'partial' | 'installed' | 'split';
+  node_id?: string | null;
+  member_status: PackMemberStatus[];
+  values: Record<string, string>;
+}
+
+export interface PackInstallRequest {
+  node_id: string;
+  inputs: Record<string, string>;
+  skip: string[];
+}
+
+export interface PackInstallResult {
+  pack: PackView;
+  allocations: ServiceAllocation[];
+  warnings: string[];
+}
 // Access: home names through Caddy, DNS records in AdGuard Home, exposure audit
 export type LoginKind = 'yes' | 'optional' | 'no' | 'unknown';
 

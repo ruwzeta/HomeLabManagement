@@ -235,6 +235,82 @@ class ServiceTemplate(BaseModel):
         return v if v and re.match(r"^https?://", v, re.IGNORECASE) else None
 
 
+# ---------------------------------------------------------------------------
+# Service packs: several catalog services installed together on one node
+# ---------------------------------------------------------------------------
+
+# A folder on the node for a bind mount: absolute, or relative to the node's stack folder.
+# No ":" (the compose volume separator), no "..", nothing that isn't a plain path character.
+HOST_PATH_PATTERN = r"^(/|\./)[A-Za-z0-9._/ -]{0,250}$"
+
+
+class PackInput(BaseModel):
+    """A question the install form asks, written into one member's volume or environment."""
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,40}$")
+    label: str
+    help: str = ""
+    kind: Literal["path", "text"] = "path"
+    default: str = ""
+    service_id: str
+    # kind "path": the container path whose host folder this sets; kind "text": an env variable.
+    container_path: str = ""
+    env: str = ""
+
+
+class PackMember(BaseModel):
+    service_id: str
+    role: str = ""  # what it does in the pack, shown on the card
+    optional: bool = False
+    # Env overrides for the pack's main service when this optional member is left out.
+    skip_env: dict[str, str] = {}
+
+
+class ServicePack(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
+    name: str
+    tagline: str = ""
+    description: str = ""
+    # The member people open; its connector and web UI stand for the pack.
+    main: str
+    members: list[PackMember]
+    inputs: list[PackInput] = []
+    # Steps to do in the app after the first deploy, shown once the pack is installed.
+    next_steps: list[str] = []
+    docs_url: Optional[str] = None
+    # What runs better with a GPU, said on the card ("Face and object search").
+    gpu_note: str = ""
+
+
+class PackMemberStatus(BaseModel):
+    service_id: str
+    name: str
+    role: str = ""
+    optional: bool = False
+    enabled: bool = False
+    node_id: Optional[str] = None
+
+
+class PackView(ServicePack):
+    state: Literal["available", "partial", "installed", "split"] = "available"
+    node_id: Optional[str] = None
+    member_status: list[PackMemberStatus] = []
+    # The install form's current answers, from the members' overrides (defaults where unset).
+    values: dict[str, str] = {}
+
+
+class PackInstallRequest(BaseModel):
+    node_id: str
+    inputs: dict[str, str] = {}
+    # Optional members to leave out; required members are always installed.
+    skip: list[str] = []
+
+
+class PackInstallResult(BaseModel):
+    pack: PackView
+    allocations: list["ServiceAllocation"]
+    warnings: list[str] = []
+
+
 class ServiceAllocation(BaseModel):
     service_id: str
     node_id: Optional[str] = None
@@ -2024,3 +2100,6 @@ class ExposureReport(BaseModel):
     router: dict = {}                     # {checked: bool, reachable: bool, detail: str, forwards: int}
     unreachable_nodes: list[str] = []
     counts: dict[str, int] = {}
+
+
+PackInstallResult.model_rebuild()

@@ -1,6 +1,6 @@
 from typing import List, Dict
 from app.models import ServiceTemplate, PortMapping, VolumeMapping
-from app.services import f1_race_replay
+from app.services import f1_race_replay, packs
 from app.services.connector_catalog import BUILTIN_CONNECTORS
 
 DEFAULT_CATALOG: List[ServiceTemplate] = [
@@ -732,12 +732,17 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         always_on=True,
     ),
     f1_race_replay.TEMPLATE,
+    *packs.TEMPLATES,
 ]
 
 for _template in DEFAULT_CATALOG:
     _template.connector = BUILTIN_CONNECTORS.get(_template.id)
 
 BUILTIN_IDS = {t.id for t in DEFAULT_CATALOG}
+# Built-in ids that arrived after people could already save custom services under them (pack
+# members). A custom service saved earlier under one of these keeps its id and wins over the
+# built-in, so an existing setup isn't silently replaced.
+LATE_BUILTIN_IDS = set(packs.PACK_MEMBER_IDS)
 
 
 def get_builtin_catalog() -> List[ServiceTemplate]:
@@ -745,9 +750,11 @@ def get_builtin_catalog() -> List[ServiceTemplate]:
 
 
 def merge_catalog(custom: List[ServiceTemplate]) -> List[ServiceTemplate]:
-    """Built-in templates followed by user-defined ones (which may not shadow built-ins)."""
-    catalog = get_builtin_catalog()
-    catalog.extend(t for t in custom if t.id not in BUILTIN_IDS)
+    """Built-in templates followed by user-defined ones (which may not shadow built-ins, except
+    an older custom service under a pack member's id: see LATE_BUILTIN_IDS)."""
+    kept = {t.id for t in custom if t.id in LATE_BUILTIN_IDS}
+    catalog = [t for t in get_builtin_catalog() if t.id not in kept]
+    catalog.extend(t for t in custom if t.id not in BUILTIN_IDS or t.id in kept)
     return catalog
 
 

@@ -92,6 +92,9 @@ import type {
   AgentDashboardLogin,
   CloudProvider,
   ServiceHubView,
+  PackView,
+  PackInstallRequest,
+  PackInstallResult,
   WidgetValue,
   UnmanagedContainer,
   ComposeImportResult,
@@ -234,6 +237,12 @@ export const api = {
   saveAllocationsBatch: async (allocations: ServiceAllocation[]) => {
     await apiFetch('/services/allocations/batch', { method: 'POST', body: JSON.stringify(allocations) });
   },
+
+  // Service packs
+  getPacks: () => json<PackView[]>('/packs'),
+  installPack: (id: string, body: PackInstallRequest) =>
+    json<PackInstallResult>(`/packs/${enc(id)}/install`, { method: 'POST', body: JSON.stringify(body) }),
+  removePack: (id: string) => json<PackView>(`/packs/${enc(id)}/remove`, { method: 'POST' }),
 
   // Planner
   validatePlan: () => json<PlanValidation>('/planner/validate'),

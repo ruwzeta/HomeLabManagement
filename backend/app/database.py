@@ -5,6 +5,7 @@ import os
 import secrets as pysecrets
 import socket
 import sqlite3
+import string
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncIterator, Dict, Iterable, List, Optional
@@ -16,7 +17,7 @@ from app.models import (
     AlertEvent, Anomaly, BackupJob, Digest, BackupRun, BackupTarget, DeploymentLog, DocDevice, DocPage, Job, LLMEndpoint, MLDataset, MLPlan, MLRun, Node, NodeDocInfo, NodeUpdateState, ServiceAllocation,
     ServiceTemplate, UpdateRun,
 )
-from app.services.catalog import BUILTIN_IDS, merge_catalog
+from app.services.catalog import BUILTIN_IDS, LATE_BUILTIN_IDS, merge_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -478,7 +479,8 @@ async def load_catalog() -> List[ServiceTemplate]:
 
 
 async def save_custom_service(template: ServiceTemplate) -> ServiceTemplate:
-    if template.id in BUILTIN_IDS:
+    if template.id in BUILTIN_IDS and not (template.id in LATE_BUILTIN_IDS
+                                           and any(c.id == template.id for c in await get_custom_services())):
         raise ValueError(f"'{template.id}' is a built-in service id")
     template.builtin = False
     async with connect() as db:
@@ -587,6 +589,14 @@ async def delete_external_endpoint(service_id: str) -> bool:
 # Secrets (generated once, referenced from templates as {{secret:name}})
 # ---------------------------------------------------------------------------
 
+_SECRET_ALPHABET = string.ascii_letters + string.digits
+
+
+def _new_secret() -> str:
+    # Letters and digits only: some apps (Immich, for one) break on symbols in a database password.
+    return "".join(pysecrets.choice(_SECRET_ALPHABET) for _ in range(32))
+
+
 async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
     wanted = sorted(set(names))
     if not wanted:
@@ -597,7 +607,7 @@ async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
         found = {r["name"]: r["value"] for r in await cursor.fetchall()}
         for name in wanted:
             if name not in found:
-                found[name] = pysecrets.token_urlsafe(24)
+                found[name] = _new_secret()
                 await db.execute("INSERT INTO secrets (name, value) VALUES (?, ?)", (name, found[name]))
         await db.commit()
     return found
