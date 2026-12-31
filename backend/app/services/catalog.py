@@ -1,6 +1,6 @@
 from typing import List, Dict
 from app.models import ServiceTemplate, PortMapping, VolumeMapping
-from app.services import f1_race_replay
+from app.services import f1_race_replay, packs
 from app.services.connector_catalog import BUILTIN_CONNECTORS
 
 DEFAULT_CATALOG: List[ServiceTemplate] = [
@@ -699,6 +699,7 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         always_on=True,
     ),
     f1_race_replay.TEMPLATE,
+    *packs.TEMPLATES,
 ]
 
 for _template in DEFAULT_CATALOG:
