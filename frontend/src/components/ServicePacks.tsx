@@ -3,7 +3,7 @@ import {
   AlertTriangle, CheckCircle2, ExternalLink, Loader2, Package, Rocket, Trash2, X, Zap,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Node, PackInstallResult, PackView, ServiceTemplate } from '../types';
+import type { Node, PackInstallResult, PackView, ServiceAllocation, ServiceTemplate } from '../types';
 
 const btn =
   'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border disabled:opacity-50 disabled:cursor-not-allowed';
@@ -23,12 +23,13 @@ const STATE_LABEL: Record<PackView['state'], { text: string; cls: string }> = {
 interface Props {
   nodes: Node[];
   catalog: ServiceTemplate[];
+  allocations: ServiceAllocation[];
   onDataChanged: () => Promise<void> | void;
   onNavigateDeploy: (nodeId: string) => void;
 }
 
 /** Apps made of several containers (Immich and friends), installed together on one node. */
-export const ServicePacks: React.FC<Props> = ({ nodes, catalog, onDataChanged, onNavigateDeploy }) => {
+export const ServicePacks: React.FC<Props> = ({ nodes, catalog, allocations, onDataChanged, onNavigateDeploy }) => {
   const [packs, setPacks] = useState<PackView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<PackView | null>(null);
@@ -55,7 +56,9 @@ export const ServicePacks: React.FC<Props> = ({ nodes, catalog, onDataChanged, o
     const main = catalog.find((s) => s.id === pack.main);
     const port = main?.default_ports[0];
     if (!node || !port) return null;
-    return `http://${node.hostname}:${port.host}${main?.connector?.web_path || '/'}`;
+    const alloc = allocations.find((a) => a.service_id === pack.main);
+    const hostPort = alloc?.port_overrides?.[port.container] ?? port.host;
+    return `http://${node.hostname}:${hostPort}${main?.connector?.web_path || '/'}`;
   };
 
   const remove = async (pack: PackView) => {

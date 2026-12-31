@@ -370,6 +370,7 @@ export function App() {
             <ServicePacks
               nodes={nodes}
               catalog={catalog}
+              allocations={allocations}
               onDataChanged={loadAllData}
               onNavigateDeploy={handleNavigateDeploy}
             />
