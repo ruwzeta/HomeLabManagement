@@ -4,6 +4,7 @@ import { TopologyView } from './components/TopologyView';
 import { PlannerBoard } from './components/PlannerBoard';
 import { NodeManager } from './components/NodeManager';
 import { ServiceCatalog } from './components/ServiceCatalog';
+import { ServicePacks } from './components/ServicePacks';
 import { DeployManager } from './components/DeployManager';
 import { ContainerManager } from './components/ContainerManager';
 import { AILab } from './components/AILab';
@@ -35,7 +36,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files' | 'services';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files' | 'services' | 'packs';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -362,6 +363,15 @@ export function App() {
                 setLogsTarget({ nodeId, container, key: Date.now() });
                 setActiveTab('logs');
               }}
+            />
+          )}
+
+          {activeTab === 'packs' && (
+            <ServicePacks
+              nodes={nodes}
+              catalog={catalog}
+              onDataChanged={loadAllData}
+              onNavigateDeploy={handleNavigateDeploy}
             />
           )}
 

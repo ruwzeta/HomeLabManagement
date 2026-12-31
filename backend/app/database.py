@@ -5,6 +5,7 @@ import os
 import secrets as pysecrets
 import socket
 import sqlite3
+import string
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncIterator, Dict, Iterable, List, Optional
@@ -587,6 +588,14 @@ async def delete_external_endpoint(service_id: str) -> bool:
 # Secrets (generated once, referenced from templates as {{secret:name}})
 # ---------------------------------------------------------------------------
 
+_SECRET_ALPHABET = string.ascii_letters + string.digits
+
+
+def _new_secret() -> str:
+    # Letters and digits only: some apps (Immich, for one) break on symbols in a database password.
+    return "".join(pysecrets.choice(_SECRET_ALPHABET) for _ in range(32))
+
+
 async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
     wanted = sorted(set(names))
     if not wanted:
@@ -597,7 +606,7 @@ async def get_or_create_secrets(names: Iterable[str]) -> Dict[str, str]:
         found = {r["name"]: r["value"] for r in await cursor.fetchall()}
         for name in wanted:
             if name not in found:
-                found[name] = pysecrets.token_urlsafe(24)
+                found[name] = _new_secret()
                 await db.execute("INSERT INTO secrets (name, value) VALUES (?, ?)", (name, found[name]))
         await db.commit()
     return found
