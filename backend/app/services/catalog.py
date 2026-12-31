@@ -579,6 +579,39 @@ DEFAULT_CATALOG: List[ServiceTemplate] = [
         always_on=True,
     ),
 
+    # --- ACCESS ---
+    ServiceTemplate(
+        id="caddy",
+        name="Caddy (HTTPS names)",
+        category="proxy",
+        description="Reverse proxy that gives every service a name such as jellyfin.home.arpa with HTTPS. "
+                    "HomeOrch writes its Caddyfile from the Access tab; put it on an always-on machine.",
+        image="caddy:2",
+        default_ports=[
+            PortMapping(host=80, container=80, protocol="tcp"),
+            PortMapping(host=443, container=443, protocol="tcp"),
+            PortMapping(host=443, container=443, protocol="udp"),
+        ],
+        min_ram_mb=64,
+        min_cpu_cores=0.25,
+        storage_requirements=[
+            VolumeMapping(host_path="./caddy/conf", container_path="/etc/caddy", mode="rw"),
+            VolumeMapping(host_path="./caddy/data", container_path="/data", mode="rw"),
+            VolumeMapping(host_path="./caddy/config", container_path="/config", mode="rw"),
+        ],
+        # The conf folder starts empty, so give Caddy a placeholder until the Access tab writes the real one.
+        command=[
+            "sh", "-c",
+            "[ -s /etc/caddy/Caddyfile ] || printf ':80 {\\n\\trespond \"Caddy is up. Apply names from HomeOrch > Access.\"\\n}\\n'"
+            " > /etc/caddy/Caddyfile; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
+        ],
+        env_variables={},
+        dependencies=[],
+        docs_url="https://caddyserver.com/docs/caddyfile",
+        default_enabled=False,
+        always_on=True,
+    ),
+
     # --- MONITORING ---
     ServiceTemplate(
         id="uptime-kuma",

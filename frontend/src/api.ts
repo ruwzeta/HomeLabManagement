@@ -1,4 +1,8 @@
 import type {
+  AccessConfig,
+  AccessView,
+  DnsPlan,
+  ExposureReport,
   Node,
   ServiceTemplate,
   ServiceAllocation,
@@ -407,6 +411,20 @@ export const api = {
   adoptContainer: (body: { node_id: string; container: string; service_id?: string | null; new_id?: string | null }) =>
     json<{ service_id: string; message: string }>('/connectors/adopt', { method: 'POST', body: JSON.stringify(body) }),
   releaseService: (id: string) => json<{ message: string }>(`/connectors/${enc(id)}/release`, { method: 'POST' }),
+  // Access: home names, DNS records, exposure audit
+  getAccess: () => json<AccessView>('/access'),
+  saveAccessConfig: (body: Partial<Omit<AccessConfig, 'managed_records' | 'applied_https'>>) =>
+    json<AccessConfig>('/access/config', { method: 'PUT', body: JSON.stringify(body) }),
+  applyAccess: () => json<{ message: string }>('/access/apply', { method: 'POST' }),
+  accessRootCertUrl(): string {
+    const token = getToken();
+    return `${API_BASE}/access/root-certificate${token ? `?token=${enc(token)}` : ''}`;
+  },
+  getDnsPlan: () => json<DnsPlan>('/access/dns'),
+  applyDns: () => json<DnsPlan>('/access/dns/apply', { method: 'POST' }),
+  getExposure: () => json<ExposureReport | null>('/access/exposure'),
+  runExposure: (routerCheck = true) =>
+    json<ExposureReport>(`/access/exposure?router_check=${routerCheck}`, { method: 'POST' }),
   importCompose: (body: { yaml?: string; url?: string }) =>
     json<ComposeImportResult>('/services/import-compose', { method: 'POST', body: JSON.stringify(body) }),
 

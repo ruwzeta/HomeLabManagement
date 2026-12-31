@@ -14,7 +14,7 @@ from app.config import API_TOKEN_GENERATED, settings
 from app.database import init_db
 from app.security import browser_request_error
 from app.routers import (
-    agents, backups, connectors, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, packs, planner, services, updates,
+    access, agents, backups, connectors, datahealth, deploy, devservers, docs, files, fleet, gpu, homeassistant, insights, jobs, llm, media, ml, nodes, packs, planner, services, updates,
 )
 from app.services.agents import AgentError
 from app.services.compose_import import ComposeImportError
@@ -194,6 +194,7 @@ app.include_router(backups.router)
 app.include_router(files.router)
 app.include_router(agents.router)
 app.include_router(connectors.router)
+app.include_router(access.router)
 
 
 @app.get("/api/health")

@@ -1661,3 +1661,85 @@ export interface PackInstallResult {
   allocations: ServiceAllocation[];
   warnings: string[];
 }
+// Access: home names through Caddy, DNS records in AdGuard Home, exposure audit
+export type LoginKind = 'yes' | 'optional' | 'no' | 'unknown';
+
+export interface AccessConfig {
+  domain: string;
+  tls: 'internal' | 'off';
+  names: Record<string, string>;
+  hidden: string[];
+  homeorch_upstream: string;
+  managed_records: string[][];
+  applied_https: string[];
+}
+
+export interface AccessRoute {
+  service_id: string;
+  service_name: string;
+  name: string;
+  url: string;
+  upstream: string;
+  node_name: string;
+  enabled: boolean;
+  login: LoginKind;
+  note: string;
+}
+
+export interface AccessView {
+  config: AccessConfig;
+  routes: AccessRoute[];
+  proxy: { service_id: string; node_name: string; host: string; health: string } | null;
+  caddyfile: string;
+  hosts_file: string;
+  dns: { service_id: string; node_name: string; answer: string | null } | null;
+  warnings: string[];
+}
+
+export interface DnsChange {
+  action: 'add' | 'change' | 'remove' | 'keep' | 'conflict';
+  domain: string;
+  answer: string;
+  old_answer?: string | null;
+}
+
+export interface DnsPlan {
+  changes: DnsChange[];
+  other_records: number;
+  applied: boolean;
+  message: string;
+}
+
+export type ExposureSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export interface ExposureFinding {
+  severity: ExposureSeverity;
+  title: string;
+  detail: string;
+  fix: string;
+  node_name: string;
+  service_id?: string | null;
+  port?: number | null;
+  bind: string;
+}
+
+export interface ExposedPort {
+  node_name: string;
+  port: number;
+  protocol: string;
+  bind: string;
+  source: 'container' | 'host' | 'router';
+  owner: string;
+  service_id?: string | null;
+  login: LoginKind;
+  proxied: boolean;
+}
+
+export interface ExposureReport {
+  checked_at: string;
+  findings: ExposureFinding[];
+  ports: ExposedPort[];
+  router: { checked?: boolean; reachable?: boolean; detail?: string; forwards?: number };
+  unreachable_nodes: string[];
+  counts: Record<string, number>;
+}
