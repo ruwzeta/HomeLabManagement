@@ -316,3 +316,30 @@ def test_local_node_in_a_container_is_reported_as_partly_checked(client, lab, fa
     report = client.post("/api/access/exposure?router_check=false").json()
     local = [f for f in report["findings"] if f["title"].startswith("Couldn't list what else listens on")]
     assert len(local) == 1 and "SSH node" in local[0]["fix"]
+
+
+def test_ports_published_on_a_gateway_belong_to_the_routed_service(client, fake_executor):
+    node = client.post("/api/nodes", json={"name": "NAS", "hostname": "10.0.0.5"}).json()
+    _place(client, node["id"], "gluetun", "bazarr")
+    fake_executor([(r"^docker ps", ps(ps_row("gluetun", ports="0.0.0.0:6767->6767/tcp"), ps_row("bazarr")))])
+    report = client.post("/api/access/exposure?router_check=false").json()
+    port = next(p for p in report["ports"] if p["port"] == 6767)
+    assert port["service_id"] == "bazarr" and port["login"] == "optional"
+    assert any(f["service_id"] == "bazarr" and "login turned off" in f["title"] for f in report["findings"])
+
+
+def test_a_loopback_or_udp_publication_doesnt_hide_a_host_listener(client, fake_executor):
+    node = client.post("/api/nodes", json={"name": "NAS", "hostname": "10.0.0.5"}).json()
+
+    def answer(command):
+        if command.startswith("docker ps"):
+            return ps(ps_row("x", ports="127.0.0.1:2375->2375/tcp"), ps_row("y", ports="0.0.0.0:445->445/udp"))
+        if command.startswith("ss "):
+            return CommandResult(0, "LISTEN 0 4096 10.0.0.5:2375 0.0.0.0:*\nLISTEN 0 50 0.0.0.0:445 0.0.0.0:*\n", "")
+        return CommandResult(0, "", "")
+
+    fake_executor([(r".", answer)])
+    report = client.post("/api/access/exposure?router_check=false").json()
+    titles = [f["title"] for f in report["findings"] if f["node_name"] == "NAS"]
+    assert "Docker API without TLS is open on NAS" in titles
+    assert "Windows file sharing (SMB) is open on NAS" in titles

@@ -26,6 +26,8 @@ import httpx
 from app import database as db
 from app.models import ExposedPort, ExposureFinding, ExposureReport, Node
 from app.services import access, connectors, docker_ops, executor as ex
+from app.context import build_render_context
+from app.services.compose_gen import host_port_for, routed_via
 from app.services.connectors import Target
 
 logger = logging.getLogger(__name__)
@@ -311,6 +313,16 @@ async def audit(check_router: bool = True) -> ExposureReport:
     proxied_ids = routed & set(cfg.applied_https) if placed and cfg.tls == "internal" else set()
     names = {n.id: n for n in nodes}
 
+    # Services sharing a gateway's network (the *arr stack behind Gluetun) publish their ports on the gateway.
+    ctx = await build_render_context()
+    via_gateway: Dict[Tuple[str, str, int], Target] = {}
+    for t in found:
+        if t.svc and t.node and t.alloc and t.alloc.managed:
+            gw = routed_via(ctx, t.svc, t.node.id)
+            if gw:
+                for p in t.svc.default_ports:
+                    via_gateway[(t.node.id, gw, host_port_for(t.svc, t.alloc, p.container) or p.host)] = t
+
     read, unreachable = await _read_nodes(nodes)
     ports: List[ExposedPort] = []
     findings: List[ExposureFinding] = []
@@ -318,11 +330,14 @@ async def audit(check_router: bool = True) -> ExposureReport:
 
     for nid, (containers, host) in read.items():
         node = names[nid]
-        published = set()
+        published = set()  # (bind, port) of TCP publications; Docker's own listener shows up on the host too
         for c in containers:
-            t = by_container.get((nid, c.name))
             for bind, hport, _cport, proto in parse_docker_ports(c.ports):
-                published.add(hport)
+                if proto == "tcp":
+                    published.add((bind, hport))
+                t = by_container.get((nid, c.name))
+                if (nid, c.name, hport) in via_gateway:
+                    t = via_gateway[(nid, c.name, hport)]
                 if is_local_only(bind):
                     continue
                 port = ExposedPort(node_name=node.name, port=hport, protocol=proto, bind=bind, source="container",
@@ -351,7 +366,7 @@ async def audit(check_router: bool = True) -> ExposureReport:
                 node_name=node.name))
             host = []
         for bind, hport in host:
-            if hport in published or is_local_only(bind):
+            if (bind, hport) in published or ("0.0.0.0", hport) in published or is_local_only(bind):
                 continue
             label, severity, fix = KNOWN_HOST_PORTS.get(hport, ("", "", ""))
             ports.append(ExposedPort(node_name=node.name, port=hport, bind=bind, source="host", owner=label))
