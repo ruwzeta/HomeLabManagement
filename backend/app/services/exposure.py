@@ -297,8 +297,10 @@ async def audit(check_router: bool = True) -> ExposureReport:
     found = await connectors.targets()
     by_container = {(t.node.id, t.container): t for t in found if t.node and t.container}
     cfg = await access.get_config()
-    proxied_ids = {r.service_id for r in access._routes(cfg, found) if r.enabled}
-    proxy_running = any(t.id == access.PROXY_ID for t in found)
+    # Only what Caddy really serves over HTTPS: the last successful Apply, with HTTPS on, and Caddy still placed.
+    placed = any(t.id == access.PROXY_ID for t in found)
+    routed = {r.service_id for r in access._routes(cfg, found) if r.enabled}
+    proxied_ids = routed & set(cfg.applied_https) if placed and cfg.tls == "internal" else set()
     names = {n.id: n for n in nodes}
 
     read, unreachable = await _read_nodes(nodes)
@@ -318,7 +320,7 @@ async def audit(check_router: bool = True) -> ExposureReport:
                 port = ExposedPort(node_name=node.name, port=hport, protocol=proto, bind=bind, source="container",
                                    owner=c.name, service_id=t.id if t else None,
                                    login=t.connector.login if t else "unknown",
-                                   proxied=bool(t and t.id in proxied_ids and proxy_running))
+                                   proxied=bool(t and t.id in proxied_ids))
                 ports.append(port)
                 if t and t.id not in flagged_services and t.id != access.PROXY_ID:
                     new = _service_findings(t, port, port.proxied)

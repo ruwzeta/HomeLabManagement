@@ -404,7 +404,7 @@ export const api = {
   releaseService: (id: string) => json<{ message: string }>(`/connectors/${enc(id)}/release`, { method: 'POST' }),
   // Access: home names, DNS records, exposure audit
   getAccess: () => json<AccessView>('/access'),
-  saveAccessConfig: (body: Partial<Omit<AccessConfig, 'managed_records'>>) =>
+  saveAccessConfig: (body: Partial<Omit<AccessConfig, 'managed_records' | 'applied_https'>>) =>
     json<AccessConfig>('/access/config', { method: 'PUT', body: JSON.stringify(body) }),
   applyAccess: () => json<{ message: string }>('/access/apply', { method: 'POST' }),
   accessRootCertUrl(): string {

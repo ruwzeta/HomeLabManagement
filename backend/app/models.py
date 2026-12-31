@@ -1944,6 +1944,7 @@ class AccessConfig(BaseModel):
     hidden: list[str] = []                # service ids left out of the proxy
     homeorch_upstream: str = Field(default="", pattern=r"^$|" + _UPSTREAM[1:])  # host:port of HomeOrch itself
     managed_records: list[str] = []       # DNS names HomeOrch added to AdGuard, so it only ever removes its own
+    applied_https: list[str] = []         # service ids Caddy served over HTTPS at the last successful Apply
 
 
 class AccessConfigUpdate(BaseModel):

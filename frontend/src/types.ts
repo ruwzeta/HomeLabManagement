@@ -1623,6 +1623,7 @@ export interface AccessConfig {
   hidden: string[];
   homeorch_upstream: string;
   managed_records: string[];
+  applied_https: string[];
 }
 
 export interface AccessRoute {

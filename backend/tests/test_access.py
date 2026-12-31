@@ -200,6 +200,7 @@ def _docker_and_ss(command):
 
 def test_audit_ranks_what_needs_fixing(client, lab, fake_executor):
     fake_executor([(r".", _docker_and_ss)])
+    assert client.post("/api/access/apply").status_code == 200
     report = client.post("/api/access/exposure?router_check=false").json()
     first = report["findings"][0]
     assert first["severity"] == "critical" and first["title"].startswith("Docker API without TLS")
@@ -207,7 +208,7 @@ def test_audit_ranks_what_needs_fixing(client, lab, fake_executor):
     by_service = {f["service_id"]: f for f in nas_findings if f["service_id"]}
     assert by_service["ollama"]["severity"] == "medium" and "no login" in by_service["ollama"]["title"]
     assert "postgresql" not in by_service  # bound to 127.0.0.1 only
-    # Caddy is placed, so Jellyfin counts as having an HTTPS name and isn't flagged for plain HTTP.
+    # Caddy serves Jellyfin over HTTPS since the Apply, so it isn't flagged for plain HTTP.
     assert "jellyfin" not in by_service
     assert any(f["title"] == "grafana isn't managed by HomeOrch" for f in nas_findings)
     ports = [(p["node_name"], p["port"], p["source"]) for p in report["ports"]]
@@ -262,3 +263,30 @@ def test_audit_without_a_router_says_so(client, lab, fake_executor):
     fake_executor([(r".", _docker_and_ss)])
     report = client.post("/api/access/exposure").json()
     assert report["router"]["reachable"] is False and "UPnP" in report["router"]["detail"]
+
+
+def test_https_counts_only_after_an_apply_with_https_on(client, lab, fake_executor):
+    fake_executor([(r".", _docker_and_ss)])
+    def jellyfin_flagged():
+        report = client.post("/api/access/exposure?router_check=false").json()
+        return any(f["service_id"] == "jellyfin" and "plain HTTP" in f["title"] for f in report["findings"])
+    assert jellyfin_flagged()  # Caddy placed but never applied
+    client.post("/api/access/apply")
+    assert not jellyfin_flagged()
+    client.put("/api/access/config", json={"tls": "off"})
+    client.post("/api/access/apply")
+    assert jellyfin_flagged()
+
+
+def test_dns_keeps_ownership_of_records_added_before_a_failure(client, adguard, monkeypatch):
+    records, calls = adguard
+    real = connectors._api
+
+    async def flaky(t, method, path, body=None, timeout=connectors.API_TIMEOUT):
+        if path.endswith("/add") and body["domain"].startswith("adguard."):
+            raise connectors.ConnectorError("AdGuard Home answered 500")
+        return await real(t, method, path, body, timeout)
+
+    monkeypatch.setattr(connectors, "_api", flaky)
+    assert client.post("/api/access/dns/apply").status_code == 502
+    assert asyncio.run(access.get_config()).managed_records == ["jellyfin.home.arpa"]

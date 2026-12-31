@@ -200,6 +200,9 @@ async def apply() -> str:
         if "No such container" in out or "is not running" in out:
             raise AccessError(f"Caddy isn't running on {t.node.name}. Deploy it, then apply again.", 400)  # type: ignore[union-attr]
         raise AccessError(f"Caddy kept its old settings because it rejected the new ones: {out[-600:]}", 400)
+    cfg = await get_config()
+    cfg.applied_https = sorted(r.service_id for r in v.routes if r.enabled) if v.config.tls == "internal" else []
+    await db.save_setting(SETTING, cfg.model_dump_json())
     count = sum(1 for r in v.routes if r.enabled)
     return f"Caddy on {t.node.name} now serves {count} name{'s' if count != 1 else ''}."  # type: ignore[union-attr]
 
@@ -280,18 +283,21 @@ async def dns_apply() -> DnsPlan:
     plan = plan_dns(cfg, routes, answer, await _rewrites(dns))
     mine = set(cfg.managed_records)
     done = 0
-    for c in plan.changes:
-        if c.action in ("remove", "change"):
-            old = c.answer if c.action == "remove" else c.old_answer
-            await connectors._api(dns, "POST", "/control/rewrite/delete", {"domain": c.domain, "answer": old})
-            mine.discard(c.domain)
-            done += 1
-        if c.action in ("add", "change"):
-            await connectors._api(dns, "POST", "/control/rewrite/add", {"domain": c.domain, "answer": c.answer})
-            mine.add(c.domain)
-            done += 1
-    cfg.managed_records = sorted(mine)
-    await db.save_setting(SETTING, cfg.model_dump_json())
+    try:
+        for c in plan.changes:
+            if c.action in ("remove", "change"):
+                old = c.answer if c.action == "remove" else c.old_answer
+                await connectors._api(dns, "POST", "/control/rewrite/delete", {"domain": c.domain, "answer": old})
+                mine.discard(c.domain)
+                done += 1
+            if c.action in ("add", "change"):
+                await connectors._api(dns, "POST", "/control/rewrite/add", {"domain": c.domain, "answer": c.answer})
+                mine.add(c.domain)
+                done += 1
+    finally:
+        # Saved even when a later request fails, so records already added stay HomeOrch's to change or remove.
+        cfg.managed_records = sorted(mine)
+        await db.save_setting(SETTING, cfg.model_dump_json())
     plan.applied = True
     plan.message = "DNS records are already up to date." if not done else f"Made {done} change{'s' if done != 1 else ''} in AdGuard Home."
     return plan
