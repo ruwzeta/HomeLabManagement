@@ -20,6 +20,7 @@ import { Logs } from './components/Logs';
 import { Docs } from './components/Docs';
 import { Files } from './components/Files';
 import { ServiceHub } from './components/ServiceHub';
+import { Access } from './components/Access';
 import { Gpu } from './components/Gpu';
 import { GamingBar } from './components/GamingBar';
 import { useGaming } from './components/useGaming';
@@ -35,7 +36,7 @@ import {
 import { api, AuthRequiredError } from './api';
 import { Loader2 } from 'lucide-react';
 
-export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files' | 'services';
+export type Tab = 'topology' | 'planner' | 'nodes' | 'containers' | 'gpu' | 'devservers' | 'updates' | 'ai' | 'agents' | 'ml' | 'homeassistant' | 'media' | 'catalog' | 'deploy' | 'analytics' | 'datahealth' | 'logs' | 'docs' | 'backups' | 'files' | 'services' | 'access';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('topology');
@@ -364,6 +365,8 @@ export function App() {
               }}
             />
           )}
+
+          {activeTab === 'access' && <Access />}
 
           {activeTab === 'catalog' && (
             <ServiceCatalog

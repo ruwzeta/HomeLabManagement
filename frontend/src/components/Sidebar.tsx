@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Server, Cpu, Box, LayoutGrid, Rocket, ShieldCheck, HardDrive, Container, BrainCircuit,
   SquareTerminal, House, Clapperboard, PackageCheck, Network, Menu, X, ChevronsLeft, ChevronsRight, ScrollText,
-  BarChart3, BookOpen, Archive, FolderTree, Bot, HeartPulse, Gauge, Activity,
+  BarChart3, BookOpen, Archive, FolderTree, Bot, HeartPulse, Gauge, Activity, Lock,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Tab } from '../App';
@@ -143,6 +143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badge: serviceProblems,
           title: serviceProblems ? `${serviceProblems} service(s) down` : undefined,
         },
+        { tab: 'access', label: 'Access', icon: Lock },
         { tab: 'catalog', label: 'Catalog', icon: Box },
         { tab: 'deploy', label: 'Deploy', icon: Rocket },
       ],

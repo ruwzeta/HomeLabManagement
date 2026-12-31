@@ -180,6 +180,10 @@ class ServiceConnector(BaseModel):
     web_port: Optional[int] = Field(default=None, ge=1, le=65535)
     web_path: str = Field(default="/", pattern=_API_PATH)
     has_web: bool = True
+    # Whether the service asks for a login before it does anything (as it ships, before you change it),
+    # and how bad it is when someone on the network reaches it without one. Read by the exposure audit.
+    login: Literal["yes", "optional", "no", "unknown"] = "unknown"
+    open_risk: Literal["low", "medium", "high"] = "medium"
 
 
 class ServiceTemplate(BaseModel):
@@ -1920,3 +1924,103 @@ class ComposeImportResult(BaseModel):
 
 class CredentialInput(BaseModel):
     value: str = Field(min_length=1, max_length=500, pattern=r"^[^\n\r\x00]*$")
+
+
+# ---------------------------------------------------------------------------
+# Access: home names behind a reverse proxy, DNS records, exposure audit
+# ---------------------------------------------------------------------------
+
+_DOMAIN = r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+_LABEL = r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+_UPSTREAM = r"^[A-Za-z0-9.\-\[\]:]{1,200}:[0-9]{1,5}$"
+
+
+class AccessConfig(BaseModel):
+    """How services get names: <name>.<domain>, served by Caddy with HTTPS."""
+    domain: str = Field(default="home.arpa", pattern=_DOMAIN, max_length=200)
+    # internal: Caddy's own certificate authority (install its root once per device). off: plain http names.
+    tls: Literal["internal", "off"] = "internal"
+    names: dict[str, str] = {}            # service id -> name (the part before the domain)
+    hidden: list[str] = []                # service ids left out of the proxy
+    homeorch_upstream: str = Field(default="", pattern=r"^$|" + _UPSTREAM[1:])  # host:port of HomeOrch itself
+    managed_records: list[list[str]] = []  # [name, answer] rewrites HomeOrch added to AdGuard; it only removes those
+    applied_https: list[str] = []         # service ids Caddy served over HTTPS at the last successful Apply
+
+
+class AccessConfigUpdate(BaseModel):
+    domain: Optional[str] = Field(default=None, pattern=_DOMAIN, max_length=200)
+    tls: Optional[Literal["internal", "off"]] = None
+    names: Optional[dict[str, str]] = None
+    hidden: Optional[list[str]] = None
+    homeorch_upstream: Optional[str] = Field(default=None, pattern=r"^$|" + _UPSTREAM[1:])
+
+
+class AccessRoute(BaseModel):
+    service_id: str
+    service_name: str
+    name: str                             # full host name, e.g. jellyfin.home.arpa
+    url: str                              # https://jellyfin.home.arpa
+    upstream: str                         # 10.0.0.93:8096
+    node_name: str = ""
+    enabled: bool = True
+    login: str = "unknown"
+    note: str = ""
+
+
+class AccessView(BaseModel):
+    config: AccessConfig
+    routes: list[AccessRoute]
+    proxy: Optional[dict] = None          # {service_id, node_name, host, running} when Caddy is placed
+    caddyfile: str
+    hosts_file: str                       # the same names as hosts-file lines, for devices without the DNS
+    dns: Optional[dict] = None            # {service_id, node_name, answer} when AdGuard Home is placed
+    warnings: list[str] = []
+
+
+class DnsChange(BaseModel):
+    action: Literal["add", "change", "remove", "keep", "conflict"]
+    domain: str
+    answer: str
+    old_answer: Optional[str] = None
+
+
+class DnsPlan(BaseModel):
+    changes: list[DnsChange]
+    other_records: int = 0                # records under the domain HomeOrch didn't add; never touched
+    applied: bool = False
+    message: str = ""
+
+
+ExposureSeverity = Literal["critical", "high", "medium", "low", "info"]
+
+
+class ExposureFinding(BaseModel):
+    severity: ExposureSeverity
+    title: str
+    detail: str
+    fix: str = ""
+    node_name: str = ""
+    service_id: Optional[str] = None
+    port: Optional[int] = None
+    bind: str = ""                        # 0.0.0.0, 127.0.0.1, a LAN address, or "internet" for router forwards
+
+
+class ExposedPort(BaseModel):
+    node_name: str
+    port: int
+    protocol: str = "tcp"
+    bind: str = "0.0.0.0"
+    source: Literal["container", "host", "router"] = "container"
+    owner: str = ""                       # container or process name
+    service_id: Optional[str] = None
+    login: str = "unknown"
+    proxied: bool = False                 # also reachable by an HTTPS name
+
+
+class ExposureReport(BaseModel):
+    checked_at: str
+    findings: list[ExposureFinding]
+    ports: list[ExposedPort]
+    router: dict = {}                     # {checked: bool, reachable: bool, detail: str, forwards: int}
+    unreachable_nodes: list[str] = []
+    counts: dict[str, int] = {}

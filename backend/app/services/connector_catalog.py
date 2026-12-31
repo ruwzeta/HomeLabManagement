@@ -154,3 +154,27 @@ BUILTIN_CONNECTORS: Dict[str, ServiceConnector] = {
     "govee2mqtt": ServiceConnector(health=HealthCheck(path="/"), backup=BackupHint(paths=["/data"])),
     "f1-race-replay": ServiceConnector(health=HealthCheck(path="/"), backup=BackupHint(paths=[])),
 }
+
+# Whether each service asks for a login as it ships, and how bad it is when someone on the network
+# reaches it without one (the exposure audit reads both). "optional": it has a key or password, off by default.
+_LOGIN = {
+    "jellyfin": ("yes", "medium"), "jellyseerr": ("yes", "low"),
+    "radarr": ("yes", "medium"), "sonarr": ("yes", "medium"), "prowlarr": ("yes", "medium"),
+    "bazarr": ("optional", "medium"), "qbittorrent": ("yes", "medium"),
+    "ollama": ("no", "medium"), "open-webui": ("yes", "medium"), "vllm": ("optional", "medium"),
+    "llama-cpp": ("optional", "medium"), "hermes-agent": ("unknown", "high"), "lightrag": ("optional", "medium"),
+    "searxng": ("no", "low"), "jupyterlab": ("yes", "high"), "mlflow": ("no", "medium"),
+    "postgresql": ("yes", "high"), "qdrant": ("optional", "medium"),
+    "vaultwarden": ("yes", "high"), "adguardhome": ("yes", "medium"),
+    "uptime-kuma": ("yes", "low"), "portainer-server": ("yes", "high"), "portainer-agent": ("no", "high"),
+    "mosquitto": ("yes", "medium"), "govee2mqtt": ("no", "low"), "f1-race-replay": ("no", "low"),
+    "caddy": ("no", "low"),
+}
+
+BUILTIN_CONNECTORS["caddy"] = ServiceConnector(
+    health=HealthCheck(kind="tcp", port=443), has_web=False, backup=BackupHint(paths=["/data", "/etc/caddy"]),
+)
+
+for _id, (_login, _risk) in _LOGIN.items():
+    if _id in BUILTIN_CONNECTORS:
+        BUILTIN_CONNECTORS[_id] = BUILTIN_CONNECTORS[_id].model_copy(update={"login": _login, "open_risk": _risk})
