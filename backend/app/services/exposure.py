@@ -127,15 +127,23 @@ def is_local_only(bind: str) -> bool:
 # Reading the nodes
 # ---------------------------------------------------------------------------
 
-def _node_listeners(node: Node) -> Tuple[List, List[Tuple[str, int]]]:
+IN_CONTAINER = "__homeorch_in_container__"
+# A local node is HomeOrch's own machine; when HomeOrch runs in a container, ss would only see the container.
+_LISTEN_CMD = (f"if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then echo {IN_CONTAINER}; "
+               "else ss -Htln 2>/dev/null || netstat -tln 2>/dev/null; fi")
+
+
+def _node_listeners(node: Node) -> Tuple[List, Optional[List[Tuple[str, int]]]]:
+    """(running containers, host listeners or None when they couldn't be read)."""
     containers = docker_ops.list_containers(node, include_stopped=False)
-    host: List[Tuple[str, int]] = []
-    if node.connection_type == "ssh" and node.os_type != "windows":
-        with ex.get_executor(node, timeout=NODE_TIMEOUT) as executor:
-            res = executor.run("ss -Htln 2>/dev/null || netstat -tln 2>/dev/null", timeout=NODE_TIMEOUT)
-        if res.ok:
-            host = parse_ss(res.stdout)
-    return containers, host
+    if node.os_type == "windows":
+        return containers, None
+    cmd = _LISTEN_CMD if node.connection_type == "local" else "ss -Htln 2>/dev/null || netstat -tln 2>/dev/null"
+    with ex.get_executor(node, timeout=NODE_TIMEOUT) as executor:
+        res = executor.run(cmd, timeout=NODE_TIMEOUT)
+    if not res.ok or IN_CONTAINER in res.stdout or not res.stdout.strip():
+        return containers, None
+    return containers, parse_ss(res.stdout)
 
 
 async def _read_nodes(nodes: List[Node]) -> Tuple[Dict[str, Tuple[List, List]], List[str]]:
@@ -334,6 +342,14 @@ async def audit(check_router: bool = True) -> ExposureReport:
                         detail=f"It publishes port {hport} on {node.name}. The audit can't tell whether it has a login.",
                         fix="Adopt it in Service Hub so HomeOrch knows what it is.",
                         node_name=node.name, port=hport, bind=bind))
+        if host is None:
+            findings.append(ExposureFinding(
+                severity="info", title=f"Couldn't list what else listens on {node.name}",
+                detail="Only its Docker ports were checked. Services running outside Docker there "
+                       "(SSH, file shares, a Docker API port) aren't in this audit.",
+                fix="Add the machine as an SSH node to check it fully." if node.connection_type == "local" else "",
+                node_name=node.name))
+            host = []
         for bind, hport in host:
             if hport in published or is_local_only(bind):
                 continue

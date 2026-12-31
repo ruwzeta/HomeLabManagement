@@ -76,6 +76,12 @@ def _upstream(t: Target) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def _web_path(t: Target) -> str:
+    m = re.match(r"^https?://[^/]+(/.*)?$", t.web_url or "")
+    path = (m.group(1) if m else "") or "/"
+    return "" if path == "/" else path
+
+
 def _routes(cfg: AccessConfig, found: List[Target]) -> List[AccessRoute]:
     scheme = "http" if cfg.tls == "off" else "https"
     routes = []
@@ -90,7 +96,7 @@ def _routes(cfg: AccessConfig, found: List[Target]) -> List[AccessRoute]:
         if t.connector.login in ("no", "optional"):
             note = "No login of its own: anyone who can open this name can use it."
         routes.append(AccessRoute(
-            service_id=t.id, service_name=t.name, name=name, url=f"{scheme}://{name}", upstream=upstream,
+            service_id=t.id, service_name=t.name, name=name, url=f"{scheme}://{name}{_web_path(t)}", upstream=upstream,
             node_name=t.node.name if t.node else "", enabled=t.id not in cfg.hidden,
             login=t.connector.login, note=note,
         ))
@@ -229,23 +235,26 @@ def plan_dns(cfg: AccessConfig, routes: List[AccessRoute], answer: str, current:
     have: Dict[str, List[str]] = {}
     for rec in current:
         have.setdefault(str(rec.get("domain", "")).lower(), []).append(str(rec.get("answer", "")))
-    mine = set(cfg.managed_records)
+    mine = {(d, a) for d, a in cfg.managed_records}
     changes: List[DnsChange] = []
     for name, ans in want.items():
         answers = have.get(name, [])
+        owned = [a for a in answers if (name, a) in mine]
         if ans in answers:
             changes.append(DnsChange(action="keep", domain=name, answer=ans))
-        elif answers and name in mine:
-            changes.append(DnsChange(action="change", domain=name, answer=ans, old_answer=answers[0]))
+        elif owned:
+            changes.append(DnsChange(action="change", domain=name, answer=ans, old_answer=owned[0]))
         elif answers:
             # Someone else's record for the same name: leave it, but say why the name may not work.
             changes.append(DnsChange(action="conflict", domain=name, answer=ans, old_answer=answers[0]))
         else:
             changes.append(DnsChange(action="add", domain=name, answer=ans))
-    for name in sorted(mine - set(want)):
-        for ans in have.get(name, []):
+    # Only the exact records HomeOrch added; another answer someone put under the same name stays.
+    for name, ans in sorted(mine):
+        if name not in want and ans in have.get(name, []):
             changes.append(DnsChange(action="remove", domain=name, answer=ans))
-    others = sum(1 for name in have if _under(name, cfg.domain) and name not in mine and name not in want)
+    others = sum(1 for name, answers in have.items() for a in answers
+                 if _under(name, cfg.domain) and (name, a) not in mine and want.get(name) != a)
     return DnsPlan(changes=changes, other_records=others)
 
 
@@ -281,22 +290,22 @@ async def dns_plan() -> DnsPlan:
 async def dns_apply() -> DnsPlan:
     dns, cfg, routes, answer = await _dns_target()
     plan = plan_dns(cfg, routes, answer, await _rewrites(dns))
-    mine = set(cfg.managed_records)
+    mine = {(d, a) for d, a in cfg.managed_records}
     done = 0
     try:
         for c in plan.changes:
             if c.action in ("remove", "change"):
                 old = c.answer if c.action == "remove" else c.old_answer
                 await connectors._api(dns, "POST", "/control/rewrite/delete", {"domain": c.domain, "answer": old})
-                mine.discard(c.domain)
+                mine.discard((c.domain, old))
                 done += 1
             if c.action in ("add", "change"):
                 await connectors._api(dns, "POST", "/control/rewrite/add", {"domain": c.domain, "answer": c.answer})
-                mine.add(c.domain)
+                mine.add((c.domain, c.answer))
                 done += 1
     finally:
         # Saved even when a later request fails, so records already added stay HomeOrch's to change or remove.
-        cfg.managed_records = sorted(mine)
+        cfg.managed_records = [list(p) for p in sorted(mine)]
         await db.save_setting(SETTING, cfg.model_dump_json())
     plan.applied = True
     plan.message = "DNS records are already up to date." if not done else f"Made {done} change{'s' if done != 1 else ''} in AdGuard Home."

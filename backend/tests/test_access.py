@@ -149,11 +149,11 @@ def test_dns_adds_missing_names_and_leaves_other_records_alone(client, adguard):
     actions = {(c["action"], c["domain"]) for c in plan["changes"]}
     # searxng.home.arpa already exists with someone else's answer: kept, never overwritten.
     assert ("add", "jellyfin.home.arpa") in actions and ("conflict", "searxng.home.arpa") in actions
-    assert plan["other_records"] == 1 and calls == []
+    assert plan["other_records"] == 2 and calls == []
 
     done = client.post("/api/access/dns/apply").json()
     assert done["applied"] and calls == [("add", "jellyfin.home.arpa", "10.0.0.2"), ("add", "adguard.home.arpa", "10.0.0.2")]
-    assert asyncio.run(access.get_config()).managed_records == ["adguard.home.arpa", "jellyfin.home.arpa"]
+    assert asyncio.run(access.get_config()).managed_records == [["adguard.home.arpa", "10.0.0.2"], ["jellyfin.home.arpa", "10.0.0.2"]]
     assert client.post("/api/access/dns/apply").json()["message"] == "DNS records are already up to date."
 
 
@@ -165,7 +165,7 @@ def test_dns_changes_and_removes_only_its_own_records(client, adguard):
     client.post("/api/access/dns/apply")
     assert calls == [("add", "movies.home.arpa", "10.0.0.2"), ("delete", "jellyfin.home.arpa", "10.0.0.2")]
     assert {"domain": "router.home.arpa", "answer": "10.0.0.1"} in records
-    assert asyncio.run(access.get_config()).managed_records == ["adguard.home.arpa", "movies.home.arpa"]
+    assert asyncio.run(access.get_config()).managed_records == [["adguard.home.arpa", "10.0.0.2"], ["movies.home.arpa", "10.0.0.2"]]
 
 
 def test_dns_needs_adguard(client, lab):
@@ -289,4 +289,30 @@ def test_dns_keeps_ownership_of_records_added_before_a_failure(client, adguard, 
 
     monkeypatch.setattr(connectors, "_api", flaky)
     assert client.post("/api/access/dns/apply").status_code == 502
-    assert asyncio.run(access.get_config()).managed_records == ["jellyfin.home.arpa"]
+    assert asyncio.run(access.get_config()).managed_records == [["jellyfin.home.arpa", "10.0.0.2"]]
+
+
+def test_dns_never_removes_an_answer_someone_added_to_its_name(client, adguard):
+    records, calls = adguard
+    client.post("/api/access/dns/apply")
+    records.append({"domain": "jellyfin.home.arpa", "answer": "fd00::5"})  # added by hand in AdGuard Home
+    client.put("/api/access/config", json={"hidden": ["jellyfin"]})
+    calls.clear()
+    plan = client.post("/api/access/dns/apply").json()
+    assert calls == [("delete", "jellyfin.home.arpa", "10.0.0.2")]
+    assert {"domain": "jellyfin.home.arpa", "answer": "fd00::5"} in records
+    assert plan["other_records"] >= 1
+
+
+def test_route_links_keep_the_web_path(client, lab):
+    _place(client, lab["nas"]["id"], "qdrant")
+    routes = {r["service_id"]: r for r in client.get("/api/access").json()["routes"]}
+    assert routes["qdrant"]["url"] == "https://qdrant.home.arpa/dashboard"
+    assert routes["qdrant"]["upstream"] == "10.0.0.5:6333"
+
+
+def test_local_node_in_a_container_is_reported_as_partly_checked(client, lab, fake_executor):
+    fake_executor([(r"/.dockerenv", CommandResult(0, exposure.IN_CONTAINER + "\n", "")), (r".", _docker_and_ss)])
+    report = client.post("/api/access/exposure?router_check=false").json()
+    local = [f for f in report["findings"] if f["title"].startswith("Couldn't list what else listens on")]
+    assert len(local) == 1 and "SSH node" in local[0]["fix"]

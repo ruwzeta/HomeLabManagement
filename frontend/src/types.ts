@@ -1622,7 +1622,7 @@ export interface AccessConfig {
   names: Record<string, string>;
   hidden: string[];
   homeorch_upstream: string;
-  managed_records: string[];
+  managed_records: string[][];
   applied_https: string[];
 }
 
