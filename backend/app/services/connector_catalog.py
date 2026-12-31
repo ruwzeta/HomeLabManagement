@@ -152,5 +152,27 @@ BUILTIN_CONNECTORS: Dict[str, ServiceConnector] = {
     "mosquitto": ServiceConnector(health=HealthCheck(kind="tcp"), has_web=False,
                                   backup=BackupHint(paths=["/mosquitto/data"])),
     "govee2mqtt": ServiceConnector(health=HealthCheck(path="/"), backup=BackupHint(paths=["/data"])),
+    # --- Packs ---
+    "immich-server": ServiceConnector(
+        health=HealthCheck(path="/api/server/ping"),
+        credential=CredentialSpec(kind="paste", send_as="x-api-key",
+                                  help="An Immich API key (Account settings > API keys) with the "
+                                       "server.statistics and job.create permissions."),
+        widgets=[
+            WidgetStat(label="Photos", path="/api/server/statistics", field="photos", format="count"),
+            WidgetStat(label="Videos", path="/api/server/statistics", field="videos", format="count"),
+            WidgetStat(label="Library size", path="/api/server/statistics", field="usage", format="bytes"),
+        ],
+        actions=[ConnectorAction(id="backup-db", label="Dump database now", path="/api/jobs",
+                                 body={"name": "backup-database"})],
+        # The library holds the photos and Immich's own nightly database dumps (backups/).
+        backup=BackupHint(paths=["/data"]),
+    ),
+    "immich-machine-learning": ServiceConnector(health=HealthCheck(kind="container"), has_web=False,
+                                                backup=BackupHint(paths=[])),  # models, downloaded again
+    "immich-postgres": ServiceConnector(health=HealthCheck(kind="container"), has_web=False,
+                                        backup=BackupHint(paths=["/var/lib/postgresql/data"], stop=True)),
+    "immich-redis": ServiceConnector(health=HealthCheck(kind="container"), has_web=False,
+                                     backup=BackupHint(paths=[])),
     "f1-race-replay": ServiceConnector(health=HealthCheck(path="/"), backup=BackupHint(paths=[])),
 }

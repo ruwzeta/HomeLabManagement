@@ -14,6 +14,7 @@ from app.models import (
     ServiceAllocation,
     ServiceTemplate,
 )
+from app.services import packs
 
 # Keep a slice of every node's RAM for the OS and Docker itself.
 RAM_RESERVE_FRACTION = 0.1
@@ -180,6 +181,8 @@ def validate_plan(
             if dep not in active:
                 dep_name = catalog[dep].name if dep in catalog else dep
                 warnings.append(f"Service '{svc.name}' depends on '{dep_name}', which is not deployed.")
+
+    warnings.extend(packs.split_warnings(catalog, allocations))
 
     return PlanValidation(
         is_valid=not errors,
