@@ -1977,7 +1977,7 @@ class AccessView(BaseModel):
 
 
 class DnsChange(BaseModel):
-    action: Literal["add", "change", "remove", "keep"]
+    action: Literal["add", "change", "remove", "keep", "conflict"]
     domain: str
     answer: str
     old_answer: Optional[str] = None

@@ -148,7 +148,7 @@ def test_dns_adds_missing_names_and_leaves_other_records_alone(client, adguard):
     plan = client.get("/api/access/dns").json()
     actions = {(c["action"], c["domain"]) for c in plan["changes"]}
     # searxng.home.arpa already exists with someone else's answer: kept, never overwritten.
-    assert ("add", "jellyfin.home.arpa") in actions and ("keep", "searxng.home.arpa") in actions
+    assert ("add", "jellyfin.home.arpa") in actions and ("conflict", "searxng.home.arpa") in actions
     assert plan["other_records"] == 1 and calls == []
 
     done = client.post("/api/access/dns/apply").json()

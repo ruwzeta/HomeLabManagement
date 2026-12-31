@@ -320,7 +320,7 @@ async def audit(check_router: bool = True) -> ExposureReport:
                                    login=t.connector.login if t else "unknown",
                                    proxied=bool(t and t.id in proxied_ids and proxy_running))
                 ports.append(port)
-                if t and t.id not in flagged_services:
+                if t and t.id not in flagged_services and t.id != access.PROXY_ID:
                     new = _service_findings(t, port, port.proxied)
                     if new:
                         flagged_services.add(t.id)
@@ -366,7 +366,7 @@ async def audit(check_router: bool = True) -> ExposureReport:
             findings.append(ExposureFinding(
                 severity="critical" if risky else "high",
                 title=f"The router opens port {external} to the internet",
-                detail=f"It forwards to {what}" + (f" ({f['NewPortMappingDescription']})" if f.get("NewPortMappingDescription") else "")
+                detail=f"It forwards to {what}" + (f" ({desc})" if (desc := f.get("NewPortMappingDescription", "")) and not (t and desc.lower() == t.name.lower()) else "")
                        + ". Anyone online can reach it.",
                 fix="Remove the forward unless you mean it. To use services away from home, a VPN such as "
                     "Tailscale needs no open ports.",

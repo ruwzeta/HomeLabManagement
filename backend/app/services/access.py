@@ -236,7 +236,7 @@ def plan_dns(cfg: AccessConfig, routes: List[AccessRoute], answer: str, current:
             changes.append(DnsChange(action="change", domain=name, answer=ans, old_answer=answers[0]))
         elif answers:
             # Someone else's record for the same name: leave it, but say why the name may not work.
-            changes.append(DnsChange(action="keep", domain=name, answer=answers[0]))
+            changes.append(DnsChange(action="conflict", domain=name, answer=ans, old_answer=answers[0]))
         else:
             changes.append(DnsChange(action="add", domain=name, answer=ans))
     for name in sorted(mine - set(want)):
